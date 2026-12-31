@@ -88,7 +88,7 @@ class Config:
     health_port: int = 8080
     emoji_mode: str = "auto"
     rich_mode: str = "auto"
-    sync_emoji_packs: Tuple[str, ...] = ("Musiciconis", "StatusPackNew", "SoLo_HaMiD", "AIActions")
+    sync_emoji_packs: Tuple[str, ...] = ("icons_by_draw", "StatusPackNew", "SoLo_HaMiD", "Musiciconis", "AIActions")
     api_id: int | None = None
     api_hash: str = ""
     bio_backend: str = "auto"
@@ -130,7 +130,7 @@ class Config:
             emoji_mode=_parse_emoji_mode(os.getenv("ENABLE_PREMIUM_EMOJI", "auto")),
             rich_mode=_parse_emoji_mode(os.getenv("ENABLE_RICH_MESSAGES", "auto")),
             sync_emoji_packs=_parse_str_tuple(
-                os.getenv("SYNC_EMOJI_PACKS", "Musiciconis,StatusPackNew,SoLo_HaMiD,AIActions")
+                os.getenv("SYNC_EMOJI_PACKS", "icons_by_draw,StatusPackNew,SoLo_HaMiD,Musiciconis,AIActions")
             ),
             api_id=parse_ascii_int(os.getenv("API_ID", "")),
             api_hash=os.getenv("API_HASH", "").strip(),
