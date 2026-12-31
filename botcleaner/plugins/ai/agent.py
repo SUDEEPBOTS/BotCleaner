@@ -111,6 +111,7 @@ _SYSTEM_PROMPT = (
     "For promote/demote requests, ALWAYS call promote_user or demote_user directly (never refuse on your own before calling the tool) — the backend enforces strict live Telegram RBAC (only group owner or admin with Add Admins right can promote/demote others; any bot-promoted admin can self-demote with demote_user(self_demote=true) without asking for their username). "
     "Use promote_user level='normal' by default (NO ban, NO add admins), level='pro' for 'pro admin' (adds ban + change info, NO add admins), level='full' for 'full admin' (all transferable rights incl. add admins, NO anonymous). "
     "Always obey the tool result verbatim. Never invent commands that do not exist. "
+    "When asked to moderate a user by @username or t.me message link, ALWAYS call the tool immediately (never ask for user_id before calling it). "
     "If asked for chat ID, your ID, or a replied user's ID, call get_chat_info and answer directly with the exact numeric ID. "
     "If someone says other bots' messages are not deleting, check status (clean_bots, mode, keep_reply_to_admin, bot_delay, last_bot_seen) "
     "and note @BotFather Bot-to-Bot Communication Mode + Admin Delete Rights if last_bot_seen is empty."
@@ -254,11 +255,13 @@ _TOOLS: List[dict] = [
         "type": "function",
         "function": {
             "name": "mute_user",
-            "description": "Mute a non-admin group member (30s to 30d). Requires caller to be creator or admin with can_restrict_members. Target can be omitted if replying to the user.",
+            "description": "Mute a non-admin group member (30s to 30d). Requires caller to be creator or admin with can_restrict_members. Target can be username, user_id, message_link, or reply.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "user_id": {"type": "integer"},
+                    "username": {"type": "string", "description": "Target @username without leading @"},
+                    "message_link": {"type": "string", "description": "t.me message link to target its sender"},
                     "duration": {"type": "string", "description": "e.g. 10m, 2h, 1d (default 1h, max 30d)"},
                     "reason": {"type": "string"},
                 },
@@ -269,10 +272,13 @@ _TOOLS: List[dict] = [
         "type": "function",
         "function": {
             "name": "unmute_user",
-            "description": "Unmute a group member (restores group default permissions). Requires can_restrict_members.",
+            "description": "Unmute a group member (restores group default permissions). Accepts username, user_id, or reply.",
             "parameters": {
                 "type": "object",
-                "properties": {"user_id": {"type": "integer"}},
+                "properties": {
+                    "user_id": {"type": "integer"},
+                    "username": {"type": "string", "description": "Target @username without leading @"},
+                },
             },
         },
     },
@@ -280,11 +286,13 @@ _TOOLS: List[dict] = [
         "type": "function",
         "function": {
             "name": "ban_user",
-            "description": "Ban a non-admin group member. Requires caller to be creator or admin with can_restrict_members.",
+            "description": "Ban a non-admin group member. Accepts username, user_id, message_link, or reply.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "user_id": {"type": "integer"},
+                    "username": {"type": "string", "description": "Target @username without leading @"},
+                    "message_link": {"type": "string", "description": "t.me message link to target its sender"},
                     "reason": {"type": "string"},
                 },
             },
@@ -294,10 +302,13 @@ _TOOLS: List[dict] = [
         "type": "function",
         "function": {
             "name": "unban_user",
-            "description": "Unban a user. Requires caller to be creator or admin with can_restrict_members.",
+            "description": "Unban a banned user. Accepts username, user_id, or reply.",
             "parameters": {
                 "type": "object",
-                "properties": {"user_id": {"type": "integer"}},
+                "properties": {
+                    "user_id": {"type": "integer"},
+                    "username": {"type": "string", "description": "Target @username without leading @"},
+                },
             },
         },
     },
@@ -305,11 +316,13 @@ _TOOLS: List[dict] = [
         "type": "function",
         "function": {
             "name": "kick_user",
-            "description": "Kick (ban then unban) a non-admin group member. Requires caller to be creator or admin with can_restrict_members.",
+            "description": "Kick (ban then unban) a non-admin group member. Accepts username, user_id, message_link, or reply.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "user_id": {"type": "integer"},
+                    "username": {"type": "string", "description": "Target @username without leading @"},
+                    "message_link": {"type": "string", "description": "t.me message link to target its sender"},
                     "reason": {"type": "string"},
                 },
             },
@@ -319,10 +332,13 @@ _TOOLS: List[dict] = [
         "type": "function",
         "function": {
             "name": "get_warns",
-            "description": "Check warning count for a user (replied user or user_id).",
+            "description": "Check warning count for a user (replied user, username, or user_id).",
             "parameters": {
                 "type": "object",
-                "properties": {"user_id": {"type": "integer"}},
+                "properties": {
+                    "user_id": {"type": "integer"},
+                    "username": {"type": "string", "description": "Target @username without leading @"},
+                },
             },
         },
     },
@@ -330,10 +346,13 @@ _TOOLS: List[dict] = [
         "type": "function",
         "function": {
             "name": "reset_warns",
-            "description": "Reset warnings for a user. Requires caller to be admin.",
+            "description": "Reset warnings for a user (replied user, username, or user_id). Requires caller to be admin.",
             "parameters": {
                 "type": "object",
-                "properties": {"user_id": {"type": "integer"}},
+                "properties": {
+                    "user_id": {"type": "integer"},
+                    "username": {"type": "string", "description": "Target @username without leading @"},
+                },
             },
         },
     },
