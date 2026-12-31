@@ -1022,7 +1022,16 @@ async def _execute_tool(
                 await db.add_audit("ai_ban", f"target={target_id} {reason}", chat_id=chat_id, actor_id=user_id)
                 return {"ok": True, "action": "banned", "target": target_name}
             if name == "unban_user":
+                before = await router.api.get_chat_member(chat_id, target_id)
+                b_st = str((before or {}).get("status") or "")
+                if b_st in {"member", "administrator", "creator"}:
+                    return {"ok": False, "error": f"{target_name} is already in the group (not banned)."}
+                if b_st == "restricted" and bool((before or {}).get("is_member", True)):
+                    return {"ok": False, "error": f"{target_name} is muted/restricted, not banned. Use unmute_user instead."}
                 await router.api.unban_chat_member(chat_id, target_id, only_if_banned=True)
+                after = await router.api.get_chat_member(chat_id, target_id)
+                if str((after or {}).get("status") or "") == "kicked":
+                    return {"ok": False, "error": "Unban did not apply: Telegram still reports this user as banned. Check bot's Ban Users right."}
                 await db.add_audit("ai_unban", f"target={target_id}", chat_id=chat_id, actor_id=user_id)
                 return {"ok": True, "action": "unbanned", "target": target_name}
             if name == "kick_user":

@@ -1197,7 +1197,20 @@ class BotRouter:
                 extra = f" — {esc(reason)}" if reason else ""
                 await self._send_temp(chat_id, f"{pe('BAN_BLOCK')} Banned {esc(target_name)}{extra}.", ttl=25, thread_id=thread_id)
             elif cmd == "unban":
+                before = await self.api.get_chat_member(chat_id, target_id)
+                b_st = str((before or {}).get("status") or "")
+                if b_st in {"member", "administrator", "creator"}:
+                    await self._send_temp(chat_id, f"{pe('INFO')} {esc(target_name)} is already in the group (not banned).", ttl=20, thread_id=thread_id)
+                    return
+                if b_st == "restricted" and bool((before or {}).get("is_member", True)):
+                    await self._send_temp(chat_id, f"{pe('INFO')} {esc(target_name)} is muted, not banned. Use <code>/unmute</code>.", ttl=20, thread_id=thread_id)
+                    return
                 await self.api.unban_chat_member(chat_id, target_id, only_if_banned=True)
+                after = await self.api.get_chat_member(chat_id, target_id)
+                a_st = str((after or {}).get("status") or "")
+                if a_st == "kicked":
+                    await self._send_temp(chat_id, f"{pe('CLOSE')} Unban failed: Telegram still shows {esc(target_name)} as banned. Check bot's Ban Users right.", ttl=25, thread_id=thread_id)
+                    return
                 await self.db.add_audit("unban", f"uid={target_id}", chat_id=chat_id, actor_id=actor_id)
                 await self._send_temp(chat_id, f"{pe('CHECK_CIRCLE')} Unbanned {esc(target_name)}.", ttl=25, thread_id=thread_id)
             elif cmd == "kick":
