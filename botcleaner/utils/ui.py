@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 from typing import Dict, List, Tuple
 
-from ..config import Config
+from config import Config
 from ..core.db import ChatSettings, MaintenanceState
 from .emoji import button, esc, pe, rich_btn
 from ..core.modes import MODE_KEYS, MODE_META, is_in_night_window

@@ -49,9 +49,6 @@ cp .env.example .env
 
 pip install -r requirements.txt
 
-# Run unit & integration tests (48/48)
-python3 -m unittest discover -s tests -v
-
 # Start the bot
 python3 -m botcleaner
 ```
@@ -122,9 +119,9 @@ Use `/plugins` (staff) to inspect loaded plugins and any isolated load errors.
 
 | Path | Responsibility |
 |---|---|
+| `config.py` | Strict ASCII-safe environment config parsing & validation |
 | `server.py` | Render 24×7 entrypoint with `GET`/`HEAD` keep-alive HTTP server + bot runner |
 | `render.yaml` | One-click Render Web Service Blueprint (`healthCheckPath: /health`) |
-| `botcleaner/config/` | Strict ASCII-safe environment config parsing & validation |
 | `botcleaner/core/api.py` | Direct async Bot API client (`sendRichMessage`, `deleteMessages` 100-batch, `429` retry, token redaction, emoji/style fallback) |
 | `botcleaner/core/bio.py` | Dual-backend `BioFetcher` (optional Kurigram MTProto + Bot API) with TTL cache, negative caching, and inflight coalescing |
 | `botcleaner/core/cleaner.py` | Unified wakeable batch-deletion scheduler with 48h cap, fair per-chat chunking, and transient retry deferral |

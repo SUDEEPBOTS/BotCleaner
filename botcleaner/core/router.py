@@ -14,7 +14,7 @@ from .db import Database
 from .filters import scan_bio, scan_message_links
 from .modes import CHANNEL_BOT_ID, MODE_KEYS, MODE_META, RaidTracker, evaluate_message, extract_command, is_telegram_system_sender
 from .plugin_loader import CallbackContext, CommandContext, MessageContext, PluginRegistry
-from ..config import Config, parse_ascii_int
+from config import Config, parse_ascii_int
 from ..utils.emoji import button, custom_emojis_active, esc, pe, rich_btn, rich_messages_active, small_caps
 from ..utils.permissions import PermissionCache
 from ..utils.ui import (

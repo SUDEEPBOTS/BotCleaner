@@ -23,7 +23,7 @@ try:
 except ImportError:  # pragma: no cover
     load_dotenv = None
 
-from botcleaner.config import parse_ascii_int
+from config import parse_ascii_int
 from botcleaner.web.health import HealthServer
 
 logger = logging.getLogger("botcleaner.server")

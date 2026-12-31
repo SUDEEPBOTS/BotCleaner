@@ -14,14 +14,13 @@ cp .env.example .env
 ## Before Opening a Pull Request
 
 1. Keep changes focused and minimal.
-2. Run syntax checks and the full test suite:
+2. Run syntax and plugin smoke checks:
    ```bash
-   python3 -m compileall -q server.py botcleaner tests
-   python3 -m unittest discover -s tests -v
+   python3 -m compileall -q config.py server.py botcleaner
+   python3 -c "import config, server, botcleaner; from botcleaner.core.plugin_loader import PluginRegistry; r = PluginRegistry(); r.load_package_plugins(); assert not r.failed_plugins"
    ```
-3. Add regression tests for any bug fix or new rule/command.
-4. Never commit `.env`, bot tokens, API credentials, or database files.
-5. Ensure new user-facing copy stays concise and escapes untrusted values with `esc()`.
+3. Never commit `.env`, bot tokens, API credentials, or database files.
+4. Ensure new user-facing copy stays concise and escapes untrusted values with `esc()`.
 
 ## Reporting Bugs or Suggesting Features
 

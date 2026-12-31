@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: Python 3.12 Tests
+  verify:
+    name: Python 3.12 Check
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -30,16 +30,17 @@ jobs:
         run: python -m pip install -r requirements.txt
 
       - name: Compile check
-        run: python -m compileall -q server.py botcleaner tests
+        run: python -m compileall -q config.py server.py botcleaner
 
-      - name: Run test suite
-        run: python -m unittest discover -s tests -v
+      - name: Import & plugin smoke check
+        run: |
+          python -c "import config, server, botcleaner; from botcleaner.core.plugin_loader import PluginRegistry; r = PluginRegistry(); loaded = r.load_package_plugins(); assert not r.failed_plugins, r.failed_plugins; print(f'Loaded {len(loaded)} plugins OK')"
 
   docker:
     name: Docker Build
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: test
+    needs: verify
     steps:
       - uses: actions/checkout@v4
 

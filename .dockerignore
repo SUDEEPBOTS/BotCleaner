@@ -12,7 +12,6 @@ logs
 __pycache__
 *.py[cod]
 .pytest_cache
-tests
 README.md
 CHANGELOG.md
 CONTRIBUTING.md

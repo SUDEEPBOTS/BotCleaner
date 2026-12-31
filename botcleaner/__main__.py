@@ -8,7 +8,7 @@ import signal
 import time
 from typing import Dict, Set
 
-from .config import Config
+from config import Config
 from .core.api import TelegramAPI, TelegramAPIError
 from .core.bio import BioFetcher
 from .core.cleaner import CleanerScheduler
