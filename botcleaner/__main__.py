@@ -13,6 +13,7 @@ from .core.cleaner import CleanerScheduler
 from .core.db import Database
 from .core.plugin_loader import PluginRegistry
 from .core.router import BotRouter
+from .core.state_sync import StateSync
 from .utils.emoji import configure_emoji_mode, configure_rich_mode, custom_emojis_active, rich_messages_active, sync_sticker_packs
 from .web.health import HealthServer
 
@@ -55,6 +56,8 @@ async def run() -> None:
     configure_emoji_mode(config.emoji_mode)
     configure_rich_mode(config.rich_mode)
 
+    state_sync = StateSync(config.db_path, "botcleaner", interval_sec=20.0)
+    await state_sync.pull()
     db = Database(config.db_path)
     api = TelegramAPI(config.bot_token, base_url=config.bot_api_base)
     bio_fetcher = BioFetcher(
@@ -92,6 +95,7 @@ async def run() -> None:
                 "in_flight_updates": len(active_tasks),
                 "flushes": scheduler.total_flushes,
                 "last_batch_deleted": scheduler.last_batch_deleted,
+                "state_sync": state_sync.enabled,
             }
 
         health = HealthServer(config.health_host, config.health_port, status_snapshot)
@@ -163,6 +167,7 @@ async def run() -> None:
                 pass
 
         scheduler.start()
+        state_sync.start(stop_event)
         is_ready = True
 
         saved_offset = await db.get_state("poll_offset", "")
@@ -210,6 +215,7 @@ async def run() -> None:
         if health is not None:
             await health.stop()
         await api.close()
+        await state_sync.stop_and_flush()
         db.close()
 
 
