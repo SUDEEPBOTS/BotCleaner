@@ -35,6 +35,20 @@ class ChatSettings:
     raid_window: int = 10
     raid_duration: int = 120
     raid_until: int = 0
+    # Link / Bot-spam-link detector
+    anti_link: bool = True
+    link_bots_always: bool = True
+    link_block_invites: bool = True
+    link_block_shorteners: bool = True
+    link_block_mentions: bool = False
+    link_action: str = "delete"  # delete | warn | mute | ban
+    # Bio detector
+    anti_bio_link: bool = False
+    bio_action: str = "delete"   # delete | warn | mute | ban
+    bio_check_invites: bool = True
+    bio_block_mentions: bool = True
+    bio_exempt_admins: bool = True
+    warn_limit: int = 3
     total_deleted: int = 0
     total_bot_seen: int = 0
     last_bot_seen_at: int = 0
@@ -113,6 +127,18 @@ class Database:
                 raid_window INTEGER NOT NULL DEFAULT 10,
                 raid_duration INTEGER NOT NULL DEFAULT 120,
                 raid_until INTEGER NOT NULL DEFAULT 0,
+                anti_link INTEGER NOT NULL DEFAULT 1,
+                link_bots_always INTEGER NOT NULL DEFAULT 1,
+                link_block_invites INTEGER NOT NULL DEFAULT 1,
+                link_block_shorteners INTEGER NOT NULL DEFAULT 1,
+                link_block_mentions INTEGER NOT NULL DEFAULT 0,
+                link_action TEXT NOT NULL DEFAULT 'delete',
+                anti_bio_link INTEGER NOT NULL DEFAULT 0,
+                bio_action TEXT NOT NULL DEFAULT 'delete',
+                bio_check_invites INTEGER NOT NULL DEFAULT 1,
+                bio_block_mentions INTEGER NOT NULL DEFAULT 1,
+                bio_exempt_admins INTEGER NOT NULL DEFAULT 1,
+                warn_limit INTEGER NOT NULL DEFAULT 3,
                 total_deleted INTEGER NOT NULL DEFAULT 0,
                 total_bot_seen INTEGER NOT NULL DEFAULT 0,
                 last_bot_seen_at INTEGER NOT NULL DEFAULT 0,
@@ -197,8 +223,47 @@ class Database:
                 event TEXT NOT NULL,
                 detail TEXT NOT NULL DEFAULT ''
             );
+
+            CREATE TABLE IF NOT EXISTS filter_lists (
+                chat_id INTEGER NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('link_wl', 'bio_wl', 'bio_kw')),
+                value TEXT NOT NULL,
+                added_by INTEGER NOT NULL DEFAULT 0,
+                added_at INTEGER NOT NULL,
+                PRIMARY KEY (chat_id, kind, value)
+            );
+
+            CREATE TABLE IF NOT EXISTS user_warns (
+                chat_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                count INTEGER NOT NULL DEFAULT 0,
+                last_reason TEXT NOT NULL DEFAULT '',
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (chat_id, user_id)
+            );
             """
         )
+        # Safe additive migrations for existing DB files
+        existing_cols = {
+            row["name"] for row in cur.execute("PRAGMA table_info(chat_settings)").fetchall()
+        }
+        migrations = [
+            ("anti_link", "INTEGER NOT NULL DEFAULT 1"),
+            ("link_bots_always", "INTEGER NOT NULL DEFAULT 1"),
+            ("link_block_invites", "INTEGER NOT NULL DEFAULT 1"),
+            ("link_block_shorteners", "INTEGER NOT NULL DEFAULT 1"),
+            ("link_block_mentions", "INTEGER NOT NULL DEFAULT 0"),
+            ("link_action", "TEXT NOT NULL DEFAULT 'delete'"),
+            ("anti_bio_link", "INTEGER NOT NULL DEFAULT 0"),
+            ("bio_action", "TEXT NOT NULL DEFAULT 'delete'"),
+            ("bio_check_invites", "INTEGER NOT NULL DEFAULT 1"),
+            ("bio_block_mentions", "INTEGER NOT NULL DEFAULT 1"),
+            ("bio_exempt_admins", "INTEGER NOT NULL DEFAULT 1"),
+            ("warn_limit", "INTEGER NOT NULL DEFAULT 3"),
+        ]
+        for col, ddl in migrations:
+            if col not in existing_cols:
+                cur.execute(f"ALTER TABLE chat_settings ADD COLUMN {col} {ddl}")
         self._conn.commit()
 
     def close(self) -> None:
@@ -303,6 +368,15 @@ class Database:
         "keep_pinned",
         "keep_reply_to_admin",
         "raid_enabled",
+        "anti_link",
+        "link_bots_always",
+        "link_block_invites",
+        "link_block_shorteners",
+        "link_block_mentions",
+        "anti_bio_link",
+        "bio_check_invites",
+        "bio_block_mentions",
+        "bio_exempt_admins",
     }
 
     _ALLOWED_SETTINGS = {
@@ -327,6 +401,18 @@ class Database:
         "raid_window",
         "raid_duration",
         "raid_until",
+        "anti_link",
+        "link_bots_always",
+        "link_block_invites",
+        "link_block_shorteners",
+        "link_block_mentions",
+        "link_action",
+        "anti_bio_link",
+        "bio_action",
+        "bio_check_invites",
+        "bio_block_mentions",
+        "bio_exempt_admins",
+        "warn_limit",
     }
 
     async def get_settings(self, chat_id: int) -> ChatSettings:
@@ -892,3 +978,69 @@ class Database:
 
     def settings_to_dict(self, s: ChatSettings) -> dict:
         return asdict(s)
+
+    # --- Filter Lists (link_wl, bio_wl, bio_kw) ---
+
+    async def add_filter_item(self, chat_id: int, kind: str, value: str, added_by: int = 0) -> str:
+        if kind not in {"link_wl", "bio_wl", "bio_kw"}:
+            raise ValueError("Invalid filter kind")
+        val = value.strip().lower()
+        if kind == "link_wl":
+            val = val.removeprefix("https://").removeprefix("http://").removeprefix("www.").split("/", 1)[0].lstrip(".")
+        if not val:
+            raise ValueError("Empty value")
+        async with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO filter_lists (chat_id, kind, value, added_by, added_at) VALUES (?, ?, ?, ?, ?)",
+                (chat_id, kind, val[:120], added_by, int(time.time())),
+            )
+            self._conn.commit()
+        return val[:120]
+
+    async def remove_filter_item(self, chat_id: int, kind: str, value: str) -> bool:
+        val = value.strip().lower()
+        if kind == "link_wl":
+            val = val.removeprefix("https://").removeprefix("http://").removeprefix("www.").split("/", 1)[0].lstrip(".")
+        async with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM filter_lists WHERE chat_id = ? AND kind = ? AND value = ?",
+                (chat_id, kind, val),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    async def get_filter_list(self, chat_id: int, kind: str) -> List[str]:
+        async with self._lock:
+            rows = self._conn.execute(
+                "SELECT value FROM filter_lists WHERE chat_id = ? AND kind = ? ORDER BY value ASC",
+                (chat_id, kind),
+            ).fetchall()
+            return [str(r["value"]) for r in rows]
+
+    # --- Warnings ---
+
+    async def add_warn(self, chat_id: int, user_id: int, reason: str = "") -> int:
+        now = int(time.time())
+        async with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO user_warns (chat_id, user_id, count, last_reason, updated_at)
+                VALUES (?, ?, 1, ?, ?)
+                ON CONFLICT(chat_id, user_id) DO UPDATE SET
+                    count = user_warns.count + 1,
+                    last_reason = excluded.last_reason,
+                    updated_at = excluded.updated_at
+                """,
+                (chat_id, user_id, reason[:120], now),
+            )
+            row = self._conn.execute(
+                "SELECT count FROM user_warns WHERE chat_id = ? AND user_id = ?",
+                (chat_id, user_id),
+            ).fetchone()
+            self._conn.commit()
+            return int(row["count"]) if row else 1
+
+    async def reset_warns(self, chat_id: int, user_id: int) -> None:
+        async with self._lock:
+            self._conn.execute("DELETE FROM user_warns WHERE chat_id = ? AND user_id = ?", (chat_id, user_id))
+            self._conn.commit()

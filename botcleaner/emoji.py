@@ -106,6 +106,8 @@ PACK_STATS: Dict[str, int] = {}
 _MODE: str = "auto"
 _AUTO_DISABLED: bool = False
 _STYLE_DISABLED: bool = False
+_RICH_MODE: str = "auto"
+_RICH_DISABLED: bool = False
 
 
 def configure_emoji_mode(mode: str) -> None:
@@ -113,6 +115,27 @@ def configure_emoji_mode(mode: str) -> None:
     _MODE = mode if mode in {"auto", "on", "off"} else "auto"
     _AUTO_DISABLED = False
     _STYLE_DISABLED = False
+
+
+def configure_rich_mode(mode: str) -> None:
+    global _RICH_MODE, _RICH_DISABLED
+    _RICH_MODE = mode if mode in {"auto", "on", "off"} else "auto"
+    _RICH_DISABLED = False
+
+
+def disable_rich_messages_runtime(reason: str = "") -> None:
+    global _RICH_DISABLED
+    if _RICH_MODE == "auto" and not _RICH_DISABLED:
+        _RICH_DISABLED = True
+        logger.warning("Rich messages auto-disabled (fallback to HTML): %s", reason or "rejected")
+
+
+def rich_messages_active() -> bool:
+    if _RICH_MODE == "off":
+        return False
+    if _RICH_MODE == "auto" and _RICH_DISABLED:
+        return False
+    return True
 
 
 def disable_custom_emojis_runtime(reason: str = "") -> None:
@@ -197,6 +220,52 @@ def button(
     if style in {"primary", "success", "danger"} and button_styles_active():
         payload["style"] = style
     return payload
+
+
+def rich_btn(
+    text: str,
+    *,
+    callback_data: Optional[str] = None,
+    url: Optional[str] = None,
+    icon: Optional[str] = None,
+    style: Optional[str] = None,
+) -> str:
+    """Render a native Bot API 10.1+ <tg-button> element inside a Rich Message.
+
+    Supports green (`success`), red (`danger`), blue (`primary`), and custom emoji inside the button.
+    """
+    attrs: List[str] = []
+    if callback_data is not None:
+        attrs.append('type="callback_data"')
+        attrs.append(f'data="{esc(callback_data)}"')
+    elif url is not None:
+        attrs.append('type="url"')
+        attrs.append(f'url="{esc(url)}"')
+    else:
+        return esc(text)
+    if style in {"primary", "success", "danger", "link"} and button_styles_active():
+        attrs.append(f'style="{style}"')
+    prefix = f"{pe(icon)} " if icon else ""
+    return f'<tg-button {" ".join(attrs)}>{prefix}{esc(text)}</tg-button>'
+
+
+def rich_to_plain_html(rich_html: str) -> str:
+    """Convert Rich Message HTML (`<details>`, `<h3>`, `<p>`, `<tg-button>`) to safe standard Bot API HTML."""
+    import re
+
+    out = re.sub(r"<tg-button\b[^>]*>.*?</tg-button>", "", rich_html, flags=re.DOTALL | re.IGNORECASE)
+    out = re.sub(r"<details(?:\s+open)?>\s*<summary>(.*?)</summary>(.*?)</details>", r"<blockquote expandable><b>\1</b>\n\2</blockquote>", out, flags=re.DOTALL | re.IGNORECASE)
+    out = re.sub(r"<h[1-6][^>]*>(.*?)</h[1-6]>", r"<b>\1</b>\n", out, flags=re.DOTALL | re.IGNORECASE)
+    out = re.sub(r"<hr\s*/?>", "\n", out, flags=re.IGNORECASE)
+    out = re.sub(r"<p[^>]*>\s*</p>", "", out, flags=re.IGNORECASE)
+    out = re.sub(r"</p>\s*", "\n", out, flags=re.IGNORECASE)
+    out = re.sub(r"<p[^>]*>", "", out, flags=re.IGNORECASE)
+    out = re.sub(r"<li>\s*", "▸ ", out, flags=re.IGNORECASE)
+    out = re.sub(r"</li>", "\n", out, flags=re.IGNORECASE)
+    out = re.sub(r"</?(?:ul|ol|aside|table|thead|tbody|tr|th|td|summary)[^>]*>", "", out, flags=re.IGNORECASE)
+    out = re.sub(r"<br\s*/?>", "\n", out, flags=re.IGNORECASE)
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    return out.strip()
 
 
 def strip_premium_markup_text(text: str) -> str:

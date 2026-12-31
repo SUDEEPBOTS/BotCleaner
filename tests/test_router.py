@@ -28,6 +28,14 @@ def _make_fake_api():
         api.edited.append((chat_id, message_id, text, kw))
         return {"message_id": message_id}
 
+    async def send_rich_message(chat_id, rich_html, **kw):
+        api.sent.append((chat_id, rich_html, kw))
+        return {"message_id": 500 + len(api.sent)}
+
+    async def edit_rich_message(chat_id, message_id, rich_html, **kw):
+        api.edited.append((chat_id, message_id, rich_html, kw))
+        return {"message_id": message_id}
+
     async def delete_message(chat_id, message_id):
         api.deleted.append((chat_id, [message_id]))
         return True
@@ -42,6 +50,8 @@ def _make_fake_api():
 
     api.send_message.side_effect = send_message
     api.edit_message_text.side_effect = edit_message_text
+    api.send_rich_message.side_effect = send_rich_message
+    api.edit_rich_message.side_effect = edit_rich_message
     api.delete_message.side_effect = delete_message
     api.delete_messages.side_effect = delete_messages
     api.answer_callback_query.side_effect = answer_cb
@@ -152,7 +162,7 @@ class CleanerAndRouterTest(unittest.IsolatedAsyncioTestCase):
             },
         })
         self.assertEqual(len(self.api.sent), 1)
-        self.assertIn("ꜱᴛᴀꜰꜰ".lower()[:0] + "STAFF", self.api.sent[0][1].replace("sᴛᴀꜰꜰ", "STAFF"))
+        self.assertIn("Staff Console", self.api.sent[0][1])
 
     async def test_callback_rbac_blocks_non_admin_and_non_staff(self):
         await self.router.handle_update({
@@ -228,7 +238,7 @@ class CleanerAndRouterTest(unittest.IsolatedAsyncioTestCase):
             },
         })
         self.assertEqual(len(self.api.sent), 1)
-        self.assertIn("CLEANER", self.api.sent[0][1].replace("ᴄʟᴇᴀɴᴇʀ", "CLEANER"))
+        self.assertIn("Cleaner Settings", self.api.sent[0][1])
 
     async def test_cleanbots_removes_tracked_no_double_count(self):
         await self.db.upsert_chat(-1001, "supergroup", "G")

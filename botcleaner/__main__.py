@@ -12,7 +12,8 @@ from .api import TelegramAPI, TelegramAPIError
 from .cleaner import CleanerScheduler
 from .config import Config
 from .db import Database
-from .emoji import configure_emoji_mode, custom_emojis_active, sync_sticker_packs
+from .emoji import configure_emoji_mode, configure_rich_mode, custom_emojis_active, rich_messages_active, sync_sticker_packs
+from .bio import BioFetcher
 from .handlers import BotRouter
 from .health import HealthServer
 
@@ -23,6 +24,7 @@ PUBLIC_COMMANDS = [
     {"command": "help", "description": "Help, modes & Bot-to-Bot setup"},
     {"command": "settings", "description": "Interactive cleaner control panel"},
     {"command": "modes", "description": "Switch between 12 cleaning modes"},
+    {"command": "guards", "description": "Link, spam-link & bio protection"},
     {"command": "cleanbots", "description": "Purge recent tracked bot messages"},
     {"command": "wl", "description": "Whitelist trusted bots"},
     {"command": "bl", "description": "Blacklist spam bots"},
@@ -44,13 +46,23 @@ async def run() -> None:
 
     config.validate()
     configure_emoji_mode(config.emoji_mode)
+    configure_rich_mode(config.rich_mode)
 
     db = Database(config.db_path)
     api = TelegramAPI(config.bot_token, base_url=config.bot_api_base)
+    bio_fetcher = BioFetcher(
+        api,
+        backend=config.bio_backend,
+        api_id=config.api_id,
+        api_hash=config.api_hash,
+        bot_token=config.bot_token,
+        cache_ttl=config.bio_cache_ttl,
+    )
     me = await api.get_me()
     bot_id = int(me["id"])
     bot_username = str(me.get("username") or "")
     logger.info("Authenticated as @%s (id=%d)", bot_username, bot_id)
+    await bio_fetcher.start()
 
     try:
         await api.set_my_commands(PUBLIC_COMMANDS)
@@ -61,7 +73,15 @@ async def run() -> None:
         await sync_sticker_packs(api, config.sync_emoji_packs)
 
     scheduler = CleanerScheduler(api, db, interval=config.delete_batch_interval)
-    router = BotRouter(api, db, config, scheduler, bot_id=bot_id, bot_username=bot_username)
+    router = BotRouter(
+        api,
+        db,
+        config,
+        scheduler,
+        bot_id=bot_id,
+        bot_username=bot_username,
+        bio_fetcher=bio_fetcher,
+    )
 
     started = time.time()
     update_sem = asyncio.Semaphore(16)
@@ -100,6 +120,8 @@ async def run() -> None:
             "rate_limits": api.metrics.rate_limits,
             "last_rtt_ms": round(api.metrics.last_rtt_ms, 1),
             "emoji_active": custom_emojis_active(),
+            "rich_active": rich_messages_active(),
+            "bio_backend": bio_fetcher.active_backend,
             "in_flight_updates": len(active_tasks),
             "flushes": scheduler.total_flushes,
             "last_batch_deleted": scheduler.last_batch_deleted,
@@ -158,6 +180,7 @@ async def run() -> None:
         if active_tasks:
             await asyncio.wait(list(active_tasks), timeout=5.0)
         await scheduler.stop()
+        await bio_fetcher.stop()
         await health.stop()
         await api.close()
         db.close()

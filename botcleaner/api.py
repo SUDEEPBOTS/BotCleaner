@@ -22,6 +22,9 @@ import httpx
 from .emoji import (
     disable_button_styles_runtime,
     disable_custom_emojis_runtime,
+    disable_rich_messages_runtime,
+    rich_messages_active,
+    rich_to_plain_html,
     strip_premium_markup_text,
     strip_premium_reply_markup,
 )
@@ -91,6 +94,23 @@ class TelegramAPIError(Exception):
     def is_button_style_error(self) -> bool:
         desc = self.description.lower()
         return self.code == 400 and ("button_style" in desc or "invalid button style" in desc)
+
+    @property
+    def is_rich_unsupported_error(self) -> bool:
+        desc = self.description.lower()
+        return self.code in {400, 404} and any(
+            marker in desc
+            for marker in (
+                "sendrichmessage",
+                "rich_message",
+                "unknown method",
+                "method not found",
+                "rich message",
+                "unsupported tag",
+                "tg-button",
+                "details",
+            )
+        )
 
 
 @dataclass
@@ -295,6 +315,132 @@ class TelegramAPI:
             "link_preview_options": {"is_disabled": disable_web_page_preview},
         }
         return await self._call_with_emoji_fallback("editMessageText", params)
+
+    async def send_rich_message(
+        self,
+        chat_id: int | str,
+        rich_html: str,
+        *,
+        fallback_reply_markup: Optional[dict] = None,
+        fallback_text: Optional[str] = None,
+        disable_notification: bool = False,
+        message_thread_id: Optional[int] = None,
+        skip_entity_detection: bool = True,
+    ) -> dict:
+        """Send a Bot API 10.1+ Rich Message with automatic fallback to standard HTML."""
+        if rich_messages_active():
+            params: Dict[str, Any] = {
+                "chat_id": chat_id,
+                "rich_message": {
+                    "html": rich_html,
+                    "skip_entity_detection": skip_entity_detection,
+                },
+                "disable_notification": disable_notification,
+                "message_thread_id": message_thread_id,
+            }
+            try:
+                return await self._call_with_emoji_fallback("sendRichMessage", params)
+            except TelegramAPIError as exc:
+                if exc.is_rich_unsupported_error:
+                    disable_rich_messages_runtime(exc.description)
+                else:
+                    raise
+        plain = fallback_text if fallback_text is not None else rich_to_plain_html(rich_html)
+        return await self.send_message(
+            chat_id,
+            plain,
+            reply_markup=fallback_reply_markup,
+            disable_notification=disable_notification,
+            message_thread_id=message_thread_id,
+        )
+
+    async def edit_rich_message(
+        self,
+        chat_id: int | str,
+        message_id: int,
+        rich_html: str,
+        *,
+        fallback_reply_markup: Optional[dict] = None,
+        fallback_text: Optional[str] = None,
+        skip_entity_detection: bool = True,
+    ) -> dict:
+        """Edit a Bot API 10.1+ Rich Message in place with automatic HTML fallback."""
+        if rich_messages_active():
+            params: Dict[str, Any] = {
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "rich_message": {
+                    "html": rich_html,
+                    "skip_entity_detection": skip_entity_detection,
+                },
+            }
+            try:
+                return await self._call_with_emoji_fallback("editMessageText", params)
+            except TelegramAPIError as exc:
+                if exc.is_rich_unsupported_error:
+                    disable_rich_messages_runtime(exc.description)
+                else:
+                    raise
+        plain = fallback_text if fallback_text is not None else rich_to_plain_html(rich_html)
+        return await self.edit_message_text(
+            chat_id,
+            message_id,
+            plain,
+            reply_markup=fallback_reply_markup,
+        )
+
+    async def restrict_chat_member(
+        self,
+        chat_id: int | str,
+        user_id: int,
+        *,
+        until_date: int = 0,
+    ) -> bool:
+        """Mute a group member (all send permissions disabled)."""
+        return bool(
+            await self.call(
+                "restrictChatMember",
+                {
+                    "chat_id": chat_id,
+                    "user_id": user_id,
+                    "permissions": {
+                        "can_send_messages": False,
+                        "can_send_audios": False,
+                        "can_send_documents": False,
+                        "can_send_photos": False,
+                        "can_send_videos": False,
+                        "can_send_video_notes": False,
+                        "can_send_voice_notes": False,
+                        "can_send_polls": False,
+                        "can_send_other_messages": False,
+                        "can_add_web_page_previews": False,
+                    },
+                    "until_date": until_date,
+                },
+                max_retries=1,
+            )
+        )
+
+    async def ban_chat_member(
+        self,
+        chat_id: int | str,
+        user_id: int,
+        *,
+        until_date: int = 0,
+        revoke_messages: bool = False,
+    ) -> bool:
+        return bool(
+            await self.call(
+                "banChatMember",
+                {
+                    "chat_id": chat_id,
+                    "user_id": user_id,
+                    "until_date": until_date,
+                    "revoke_messages": revoke_messages,
+                },
+                max_retries=1,
+            )
+        )
 
     async def copy_message(
         self,

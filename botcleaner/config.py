@@ -89,7 +89,12 @@ class Config:
     health_host: str = "0.0.0.0"
     health_port: int = 8080
     emoji_mode: str = "auto"
+    rich_mode: str = "auto"
     sync_emoji_packs: Tuple[str, ...] = ("Musiciconis", "StatusPackNew", "SoLo_HaMiD", "AIActions")
+    api_id: int | None = None
+    api_hash: str = ""
+    bio_backend: str = "auto"  # auto | kurigram | botapi | off
+    bio_cache_ttl: int = 1800
     support_url: str = ""
     updates_url: str = ""
     bot_api_base: str = "https://api.telegram.org"
@@ -123,9 +128,14 @@ class Config:
             health_host=os.getenv("HEALTH_HOST", "0.0.0.0").strip() or "0.0.0.0",
             health_port=max(1, min(65535, health_port)),
             emoji_mode=_parse_emoji_mode(os.getenv("ENABLE_PREMIUM_EMOJI", "auto")),
+            rich_mode=_parse_emoji_mode(os.getenv("ENABLE_RICH_MESSAGES", "auto")),
             sync_emoji_packs=_parse_str_tuple(
                 os.getenv("SYNC_EMOJI_PACKS", "Musiciconis,StatusPackNew,SoLo_HaMiD,AIActions")
             ),
+            api_id=parse_ascii_int(os.getenv("API_ID", "")),
+            api_hash=os.getenv("API_HASH", "").strip(),
+            bio_backend=(os.getenv("BIO_BACKEND", "auto").strip().lower() or "auto"),
+            bio_cache_ttl=_parse_int("BIO_CACHE_TTL", 1800, 60, 86400),
             support_url=_clean_url(os.getenv("SUPPORT_URL", "")),
             updates_url=_clean_url(os.getenv("UPDATES_URL", "")),
             bot_api_base=os.getenv("BOT_API_BASE", "https://api.telegram.org").strip().rstrip("/"),

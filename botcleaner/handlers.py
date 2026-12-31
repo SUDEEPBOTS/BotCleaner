@@ -8,16 +8,19 @@ import time
 from typing import Dict, List, Optional, Set, Tuple
 
 from .api import TelegramAPI, TelegramAPIError
+from .bio import BioFetcher
 from .cleaner import CleanerScheduler, TELEGRAM_DELETE_MAX_AGE_SEC
 from .config import Config, parse_ascii_int
 from .db import Database
-from .emoji import custom_emojis_active, esc, pe, small_caps
-from .modes import MODE_KEYS, MODE_META, RaidTracker, evaluate_message, extract_command
+from .emoji import button, custom_emojis_active, esc, pe, rich_btn, rich_messages_active
+from .filters import scan_bio, scan_message_links
+from .modes import MODE_KEYS, MODE_META, RaidTracker, evaluate_message, extract_command, is_telegram_system_sender
 from .permissions import PermissionCache
 from .ui import (
     diag_card,
     fmt_ago,
     fmt_uptime,
+    guards_card,
     help_card,
     modes_card,
     settings_card,
@@ -30,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 _BOT_DELAY_CYCLE = [0, 5, 10, 15, 30, 60, 120, 300, 600]
 _CMD_DELAY_CYCLE = [0, 5, 10, 15, 30, 60, 120]
+_ACTION_CYCLE = ["delete", "warn", "mute", "ban"]
 
 
 def _bot_display_name(user: dict) -> str:
@@ -50,6 +54,7 @@ class BotRouter:
         *,
         bot_id: int,
         bot_username: str,
+        bio_fetcher: Optional[BioFetcher] = None,
     ) -> None:
         self.api = api
         self.db = db
@@ -57,12 +62,14 @@ class BotRouter:
         self.scheduler = scheduler
         self.bot_id = bot_id
         self.bot_username = bot_username.lstrip("@")
+        self.bio = bio_fetcher or BioFetcher(api, backend="botapi", cache_ttl=config.bio_cache_ttl)
         self.perms = PermissionCache(ttl_seconds=120.0)
         self.raid = RaidTracker()
         self.started_at = time.monotonic()
         self._maint_notice_cd: Dict[int, float] = {}
         self._raid_alert_cd: Dict[int, float] = {}
         self._ping_cd: Dict[int, float] = {}
+        self._guard_notice_cd: Dict[Tuple[int, int], float] = {}
         self._broadcast_stop = asyncio.Event()
         self._broadcast_running = False
         self._broadcast_task: Optional[asyncio.Task[None]] = None
@@ -115,14 +122,23 @@ class BotRouter:
         reply_markup: Optional[dict] = None,
         ttl: int = 0,
         thread_id: Optional[int] = None,
+        rich: bool = False,
     ) -> Optional[dict]:
         try:
-            sent = await self.api.send_message(
-                chat_id,
-                text,
-                reply_markup=reply_markup,
-                message_thread_id=thread_id,
-            )
+            if rich:
+                sent = await self.api.send_rich_message(
+                    chat_id,
+                    text,
+                    fallback_reply_markup=reply_markup,
+                    message_thread_id=thread_id,
+                )
+            else:
+                sent = await self.api.send_message(
+                    chat_id,
+                    text,
+                    reply_markup=reply_markup,
+                    message_thread_id=thread_id,
+                )
             if ttl > 0 and isinstance(sent, dict) and sent.get("message_id"):
                 await self.db.schedule_delete(
                     chat_id,
@@ -136,6 +152,12 @@ class BotRouter:
                 await self.db.set_chat_active(chat_id, False)
             logger.debug("Send failed in %s: %s", chat_id, exc.description)
             return None
+
+    async def _edit_card(self, chat_id: int, msg_id: int, rich_html: str, fallback_kb: Optional[dict] = None) -> None:
+        try:
+            await self.api.edit_rich_message(chat_id, msg_id, rich_html, fallback_reply_markup=fallback_kb)
+        except TelegramAPIError:
+            pass
 
     async def _log_global(self, text: str) -> None:
         if self.config.log_chat_id:
@@ -197,7 +219,7 @@ class BotRouter:
                 )
                 maint = await self.db.get_maintenance()
                 text, kb = start_card(self.bot_username, self.config, maint, is_group=True)
-                await self._send_temp(chat_id, text, reply_markup=kb)
+                await self._send_temp(chat_id, text, reply_markup=kb, rich=True)
 
     async def _maybe_send_maint_notice(self, chat_id: int, maint) -> None:
         now = time.monotonic()
@@ -206,13 +228,11 @@ class BotRouter:
         if now - last < 60.0:
             return
         self._maint_notice_cd[chat_id] = now
-        eta = f"\n▸ <b>ETA:</b> <code>{esc(maint.eta)}</code>" if maint.eta else ""
+        eta = f" · ETA <code>{esc(maint.eta)}</code>" if maint.eta else ""
         await self._send_temp(
             chat_id,
-            f"{pe('WARNING')} <b>{small_caps('MAINTENANCE MODE')}</b>\n\n"
-            f"{esc(maint.reason)}{eta}\n\n"
-            f"<i>Commands are temporarily paused. Thank you for your patience.</i>",
-            ttl=45,
+            f"{pe('WARNING')} <b>Maintenance</b>{eta}\n{esc(maint.reason)}",
+            ttl=35,
         )
 
     async def _on_message(self, message: dict, *, is_edit: bool) -> None:
@@ -281,7 +301,172 @@ class BotRouter:
                 )
             await self._evaluate_and_schedule(message, chat_id, is_edit=is_edit)
 
+    async def _enforce_guard_action(
+        self,
+        *,
+        chat_id: int,
+        message_id: int,
+        user_id: int,
+        is_bot: bool,
+        display_name: str,
+        action: str,
+        label: str,
+        detail: str,
+        warn_limit: int,
+        msg_date: Optional[int],
+    ) -> None:
+        # Always delete the offending message immediately via unified batcher
+        await self.scheduler.schedule_or_dry_run(
+            chat_id=chat_id,
+            message_id=message_id,
+            delay=0,
+            reason=f"{label}:{detail[:40]}",
+            bot_id=user_id if is_bot else None,
+            bot_name=display_name if is_bot else "",
+            dry_run=False,
+            msg_date=msg_date,
+        )
+        await self.db.add_audit(label, f"uid={user_id} {detail}", chat_id=chat_id, actor_id=user_id)
+
+        notice = ""
+        if action == "ban" and not is_bot:
+            try:
+                await self.api.ban_chat_member(chat_id, user_id)
+                notice = f"{pe('BAN_BLOCK')} {esc(display_name)} banned — {esc(label)}."
+            except TelegramAPIError:
+                pass
+        elif action == "mute" and not is_bot:
+            try:
+                await self.api.restrict_chat_member(chat_id, user_id, until_date=int(time.time()) + 3600)
+                notice = f"{pe('MUTE')} {esc(display_name)} muted (1h) — {esc(label)}."
+            except TelegramAPIError:
+                pass
+        elif action == "warn" and not is_bot:
+            count = await self.db.add_warn(chat_id, user_id, label)
+            if count >= max(1, warn_limit):
+                await self.db.reset_warns(chat_id, user_id)
+                try:
+                    await self.api.restrict_chat_member(chat_id, user_id, until_date=int(time.time()) + 3600)
+                    notice = f"{pe('MUTE')} {esc(display_name)} muted (1h) — reached <code>{count}/{warn_limit}</code> warnings."
+                except TelegramAPIError:
+                    notice = f"{pe('WARNING')} {esc(display_name)} — warning <code>{count}/{warn_limit}</code> ({esc(label)})."
+            else:
+                notice = f"{pe('WARNING')} {esc(display_name)} — warning <code>{count}/{warn_limit}</code> ({esc(label)})."
+        else:
+            notice = f"{pe('TRASH')} Removed {esc(display_name)} — {esc(label)}."
+
+        # Per-(chat, user) notice cooldown so group chat never gets spammed
+        now_m = time.monotonic()
+        key = (chat_id, user_id)
+        if len(self._guard_notice_cd) > 2048:
+            stale = [k for k, ts in self._guard_notice_cd.items() if now_m - ts > 120.0]
+            for k in stale:
+                self._guard_notice_cd.pop(k, None)
+        if notice and now_m - self._guard_notice_cd.get(key, 0.0) >= 20.0:
+            self._guard_notice_cd[key] = now_m
+            await self._send_temp(chat_id, notice, ttl=18)
+
+    async def _check_link_and_bio_guards(self, message: dict, chat_id: int, *, is_edit: bool) -> bool:
+        """Returns True if message was handled/removed by Link or Bio Guard."""
+        if is_telegram_system_sender(message):
+            return False
+        sender = message.get("from") or {}
+        sender_id = int(sender.get("id") or 0)
+        if not sender_id or sender_id == self.bot_id:
+            return False
+        sender_is_bot = bool(sender.get("is_bot"))
+        settings = await self.db.get_settings(chat_id)
+        if not settings.anti_link and not settings.anti_bio_link:
+            return False
+
+        maint = await self.db.get_maintenance()
+        if maint.enabled and maint.pause_engine:
+            return False
+
+        msg_id = int(message.get("message_id") or 0)
+        msg_date = int(message.get("date") or time.time())
+        display = _bot_display_name(sender)
+
+        # Exempt group admins from human link/bio guards (unless bot spam-link rule applies)
+        is_admin = False
+        if not sender_is_bot:
+            is_admin = await self._can_admin_chat(chat_id, sender_id, (message.get("sender_chat") or {}).get("id"))
+
+        # Check bot whitelist before touching a bot's link
+        wl_bots = set(await self.db.get_bot_list(chat_id, "whitelist")) if sender_is_bot else set()
+        bot_whitelisted = sender_is_bot and (
+            str(sender_id) in wl_bots or str(sender.get("username") or "").lower() in wl_bots
+        )
+
+        link_wl = await self.db.get_filter_list(chat_id, "link_wl")
+
+        # 1. Link & Bot Spam-Link Detector
+        if settings.anti_link and not is_admin and not bot_whitelisted:
+            if not sender_is_bot or settings.link_bots_always:
+                hit = scan_message_links(
+                    message,
+                    allowed_domains=link_wl,
+                    block_invites=settings.link_block_invites,
+                    block_shorteners=settings.link_block_shorteners,
+                    block_mentions=settings.link_block_mentions,
+                    self_username=self.bot_username,
+                )
+                if hit:
+                    action = "delete" if sender_is_bot else settings.link_action
+                    label = f"bot_{hit.kind}" if sender_is_bot else f"anti_{hit.kind}"
+                    await self._enforce_guard_action(
+                        chat_id=chat_id,
+                        message_id=msg_id,
+                        user_id=sender_id,
+                        is_bot=sender_is_bot,
+                        display_name=display,
+                        action=action,
+                        label=label,
+                        detail=hit.domain or hit.match,
+                        warn_limit=settings.warn_limit,
+                        msg_date=msg_date,
+                    )
+                    return True
+
+        # 2. Bio Detector (humans only; cached via Kurigram MTProto or Bot API)
+        if settings.anti_bio_link and not sender_is_bot and not is_edit:
+            if settings.bio_exempt_admins and is_admin:
+                return False
+            bio_wl = set(await self.db.get_filter_list(chat_id, "bio_wl"))
+            if str(sender_id) in bio_wl or str(sender.get("username") or "").lower() in bio_wl:
+                return False
+            bio_text = await self.bio.get_bio(sender_id)
+            if bio_text:
+                bio_kw = await self.db.get_filter_list(chat_id, "bio_kw")
+                bhit = scan_bio(
+                    bio_text,
+                    allowed_domains=link_wl,
+                    banned_keywords=bio_kw,
+                    check_invites=settings.bio_check_invites,
+                    block_mentions=settings.bio_block_mentions,
+                )
+                if bhit:
+                    await self._enforce_guard_action(
+                        chat_id=chat_id,
+                        message_id=msg_id,
+                        user_id=sender_id,
+                        is_bot=False,
+                        display_name=display,
+                        action=settings.bio_action,
+                        label=bhit.kind,
+                        detail=bhit.domain or bhit.match,
+                        warn_limit=settings.warn_limit,
+                        msg_date=msg_date,
+                    )
+                    return True
+
+        return False
+
     async def _evaluate_and_schedule(self, message: dict, chat_id: int, *, is_edit: bool) -> None:
+        # Run Link & Bio guards first (instant enforcement on spam links/invites/promo bios)
+        if await self._check_link_and_bio_guards(message, chat_id, is_edit=is_edit):
+            return
+
         settings = await self.db.get_settings(chat_id)
         if settings.mode == "off":
             return
@@ -321,9 +506,9 @@ class BotRouter:
             if now_m - self._raid_alert_cd.get(chat_id, 0.0) > 45.0:
                 self._raid_alert_cd[chat_id] = now_m
                 alert = (
-                    f"{pe('WARNING')} <b>{small_caps('ANTI-RAID TRIGGERED')}</b>\n"
-                    f"Rapid bot spam detected from <b>{esc(_bot_display_name(sender))}</b>.\n"
-                    f"Instant purge active for <code>{settings.raid_duration}s</code>."
+                    f"{pe('WARNING')} <b>Anti-Raid</b>\n"
+                    f"Spam burst from <b>{esc(_bot_display_name(sender))}</b> — "
+                    f"instant purge for <code>{settings.raid_duration}s</code>."
                 )
                 await self._send_temp(chat_id, alert, ttl=30)
                 if settings.log_chat_id:
@@ -375,12 +560,12 @@ class BotRouter:
         # --- Public commands ---
         if cmd == "start":
             t, kb = start_card(self.bot_username, self.config, maint, is_group=is_group)
-            await self._send_temp(chat_id, t, reply_markup=kb, ttl=(90 if is_group else 0), thread_id=thread_id)
+            await self._send_temp(chat_id, t, reply_markup=kb, ttl=(90 if is_group else 0), thread_id=thread_id, rich=True)
             return True
 
         if cmd == "help":
             t, kb = help_card("overview", maint, is_staff=is_staff)
-            await self._send_temp(chat_id, t, reply_markup=kb, ttl=(120 if is_group else 0), thread_id=thread_id)
+            await self._send_temp(chat_id, t, reply_markup=kb, ttl=(120 if is_group else 0), thread_id=thread_id, rich=True)
             return True
 
         if cmd == "ping":
@@ -394,9 +579,7 @@ class BotRouter:
             q = await self.db.queue_depth()
             await self._send_temp(
                 chat_id,
-                f"{pe('BOLT')} <b>{small_caps('PONG')}</b>\n"
-                f"▸ API RTT: <code>{api_ms:.0f} ms</code> · DB: <code>{db_ms:.1f} ms</code>\n"
-                f"▸ Queue: <code>{q}</code> · Uptime: <code>{fmt_uptime(time.monotonic() - self.started_at)}</code>",
+                f"{pe('PING')} <code>{api_ms:.0f} ms</code> · DB <code>{db_ms:.1f} ms</code> · Q <code>{q}</code> · {fmt_uptime(time.monotonic() - self.started_at)}",
                 ttl=(30 if is_group else 0),
                 thread_id=thread_id,
             )
@@ -562,6 +745,7 @@ class BotRouter:
         group_cmds = {
             "settings", "modes", "mode", "stats", "diag", "cleanbots", "purge",
             "wl", "bl", "cmdwl", "timer", "cmdtimer", "setlog", "clearlog", "night", "raid",
+            "guards", "link", "linkaction", "linkwl", "bio", "bioaction", "biowl", "biokw", "warnlimit",
         }
         if cmd not in group_cmds:
             return False
@@ -581,7 +765,45 @@ class BotRouter:
         if cmd == "modes":
             s = await self.db.get_settings(chat_id)
             t, kb = modes_card(s.mode)
-            await self._send_temp(chat_id, t, reply_markup=kb, ttl=s.panel_ttl, thread_id=thread_id)
+            await self._send_temp(chat_id, t, reply_markup=kb, ttl=s.panel_ttl, thread_id=thread_id, rich=True)
+            return True
+
+        if cmd == "guards":
+            await self._send_guards_panel(chat_id, thread_id=thread_id)
+            return True
+
+        if cmd in {"link", "bio"}:
+            if not args or args[0].lower() not in {"on", "off"}:
+                await self._send_temp(chat_id, f"Usage: <code>/{cmd} on|off</code>", ttl=20, thread_id=thread_id)
+                return True
+            flag = args[0].lower() == "on"
+            field = "anti_link" if cmd == "link" else "anti_bio_link"
+            await self.db.update_settings(chat_id, **{field: flag})
+            await self._send_temp(chat_id, f"{pe('CHECK_CIRCLE') if flag else pe('CLOSE')} <code>{field}</code> → {'On' if flag else 'Off'}", ttl=20, thread_id=thread_id)
+            return True
+
+        if cmd in {"linkaction", "bioaction"}:
+            if not args or args[0].lower() not in _ACTION_CYCLE:
+                await self._send_temp(chat_id, f"Usage: <code>/{cmd} delete|warn|mute|ban</code>", ttl=20, thread_id=thread_id)
+                return True
+            val = args[0].lower()
+            field = "link_action" if cmd == "linkaction" else "bio_action"
+            await self.db.update_settings(chat_id, **{field: val})
+            await self._send_temp(chat_id, f"{pe('SHIELD')} <code>{field}</code> → <code>{val}</code>", ttl=20, thread_id=thread_id)
+            return True
+
+        if cmd in {"linkwl", "biowl", "biokw"}:
+            kind_map = {"linkwl": "link_wl", "biowl": "bio_wl", "biokw": "bio_kw"}
+            await self._cmd_filter_list(chat_id, user_id, kind_map[cmd], cmd, args, thread_id)
+            return True
+
+        if cmd == "warnlimit":
+            val = parse_ascii_int(args[0]) if args else None
+            if val is None or not (1 <= val <= 10):
+                await self._send_temp(chat_id, "Usage: <code>/warnlimit &lt;1..10&gt;</code>", ttl=20, thread_id=thread_id)
+                return True
+            await self.db.update_settings(chat_id, warn_limit=val)
+            await self._send_temp(chat_id, f"{pe('WARNING')} Warn limit → <code>{val}</code>", ttl=20, thread_id=thread_id)
             return True
 
         if cmd == "mode":
@@ -610,7 +832,7 @@ class BotRouter:
             row = await self.db.get_chat_row(chat_id) or {}
             st = await self.db.get_chat_stats(chat_id)
             t, kb = stats_card(str(row.get("title") or ""), s, st)
-            await self._send_temp(chat_id, t, reply_markup=kb, ttl=s.panel_ttl, thread_id=thread_id)
+            await self._send_temp(chat_id, t, reply_markup=kb, ttl=s.panel_ttl, thread_id=thread_id, rich=True)
             return True
 
         if cmd == "diag":
@@ -618,8 +840,16 @@ class BotRouter:
             rights = await self.perms.get_bot_rights(self.api, chat_id, self.bot_id, force=True)
             rtt = await self.api.ping()
             q = await self.db.queue_depth()
-            t, kb = diag_card(s, rights, api_rtt_ms=rtt, queue_depth=q, emoji_active=custom_emojis_active())
-            await self._send_temp(chat_id, t, reply_markup=kb, ttl=s.panel_ttl, thread_id=thread_id)
+            t, kb = diag_card(
+                s,
+                rights,
+                api_rtt_ms=rtt,
+                queue_depth=q,
+                emoji_active=custom_emojis_active(),
+                rich_active=rich_messages_active(),
+                bio_backend=self.bio.active_backend,
+            )
+            await self._send_temp(chat_id, t, reply_markup=kb, ttl=s.panel_ttl, thread_id=thread_id, rich=True)
             return True
 
         if cmd in {"cleanbots", "purge"}:
@@ -789,6 +1019,32 @@ class BotRouter:
             return
         await self._send_temp(chat_id, "Usage: <code>/cmdwl add|rm|list &lt;command&gt;</code>", ttl=25, thread_id=thread_id)
 
+    async def _cmd_filter_list(
+        self,
+        chat_id: int,
+        user_id: int,
+        kind: str,
+        cmd_name: str,
+        args: List[str],
+        thread_id: Optional[int],
+    ) -> None:
+        sub = args[0].lower() if args else "list"
+        if sub == "list":
+            items = await self.db.get_filter_list(chat_id, kind)
+            body = ", ".join(f"<code>{esc(x)}</code>" for x in items) or "<i>empty</i>"
+            await self._send_temp(chat_id, f"{pe('LIST')} <b>{esc(cmd_name)}</b>\n{body}", ttl=40, thread_id=thread_id)
+            return
+        if sub in {"add", "rm", "del", "remove"} and len(args) >= 2:
+            raw_val = " ".join(args[1:]) if kind == "bio_kw" else args[1]
+            if sub == "add":
+                val = await self.db.add_filter_item(chat_id, kind, raw_val, added_by=user_id)
+                await self._send_temp(chat_id, f"{pe('CHECK_CIRCLE')} Added <code>{esc(val)}</code>.", ttl=20, thread_id=thread_id)
+            else:
+                ok = await self.db.remove_filter_item(chat_id, kind, raw_val)
+                await self._send_temp(chat_id, f"{pe('CHECK_CIRCLE') if ok else pe('INFO')} Removed: {ok}.", ttl=20, thread_id=thread_id)
+            return
+        await self._send_temp(chat_id, f"Usage: <code>/{cmd_name} add|rm|list &lt;value&gt;</code>", ttl=20, thread_id=thread_id)
+
     async def _cmd_staff(self, chat_id: int, thread_id: Optional[int]) -> None:
         gstats = await self.db.get_global_stats()
         maint = await self.db.get_maintenance()
@@ -800,8 +1056,9 @@ class BotRouter:
             api_errors=self.api.metrics.errors,
             rate_limits=self.api.metrics.rate_limits,
             emoji_active=custom_emojis_active(),
+            bio_backend=self.bio.active_backend,
         )
-        await self._send_temp(chat_id, t, reply_markup=kb, thread_id=thread_id)
+        await self._send_temp(chat_id, t, reply_markup=kb, thread_id=thread_id, rich=True)
 
     async def _cmd_maintenance(self, chat_id: int, user_id: int, args: List[str], thread_id: Optional[int]) -> None:
         if not args:
@@ -952,14 +1209,22 @@ class BotRouter:
         wl = await self.db.get_bot_list(chat_id, "whitelist")
         bl = await self.db.get_bot_list(chat_id, "blacklist")
         cmd_wl = await self.db.get_cmd_whitelist(chat_id)
-        t, kb = settings_card(s, rights, len(wl), len(bl), len(cmd_wl))
+        t, kb = settings_card(s, rights, len(wl), len(bl), len(cmd_wl), bio_backend=self.bio.active_backend)
         if edit_msg_id:
-            try:
-                await self.api.edit_message_text(chat_id, edit_msg_id, t, reply_markup=kb)
-            except TelegramAPIError:
-                pass
+            await self._edit_card(chat_id, edit_msg_id, t, kb)
         else:
-            await self._send_temp(chat_id, t, reply_markup=kb, ttl=s.panel_ttl, thread_id=thread_id)
+            await self._send_temp(chat_id, t, reply_markup=kb, ttl=s.panel_ttl, thread_id=thread_id, rich=True)
+
+    async def _send_guards_panel(self, chat_id: int, *, edit_msg_id: Optional[int] = None, thread_id: Optional[int] = None) -> None:
+        s = await self.db.get_settings(chat_id)
+        lwl = await self.db.get_filter_list(chat_id, "link_wl")
+        bwl = await self.db.get_filter_list(chat_id, "bio_wl")
+        bkw = await self.db.get_filter_list(chat_id, "bio_kw")
+        t, kb = guards_card(s, len(lwl), len(bwl), len(bkw), self.bio.active_backend)
+        if edit_msg_id:
+            await self._edit_card(chat_id, edit_msg_id, t, kb)
+        else:
+            await self._send_temp(chat_id, t, reply_markup=kb, ttl=s.panel_ttl, thread_id=thread_id, rich=True)
 
     async def _on_callback(self, cb: dict) -> None:
         cb_id = str(cb.get("id") or "")
@@ -994,10 +1259,7 @@ class BotRouter:
             page = data.split(":", 1)[1]
             maint = await self.db.get_maintenance()
             t, kb = help_card(page, maint, is_staff=is_staff)
-            try:
-                await self.api.edit_message_text(chat_id, msg_id, t, reply_markup=kb)
-            except TelegramAPIError:
-                pass
+            await self._edit_card(chat_id, msg_id, t, kb)
             await self.api.answer_callback_query(cb_id)
             return
 
@@ -1025,18 +1287,16 @@ class BotRouter:
                 await self.api.answer_callback_query(cb_id, f"Pause during maint={next_pause}")
             elif action == "audit":
                 events = await self.db.get_audit(12)
-                body = "\n".join(
-                    f"• <code>{esc(e['event'])}</code> ({fmt_ago(e['ts'])}) {esc(e['detail'][:70])}"
+                body = "".join(
+                    f"<li><code>{esc(e['event'])}</code> ({fmt_ago(e['ts'])}) {esc(e['detail'][:70])}</li>"
                     for e in events
-                ) or "<i>Empty.</i>"
-                from .emoji import button as _btn
-                kb = {"inline_keyboard": [[_btn("Back to Staff", callback_data="staff:open", icon="BACK_ARROW", style="primary")]]}
-                try:
-                    await self.api.edit_message_text(
-                        chat_id, msg_id, f"{pe('RULES')} <b>{small_caps('RECENT AUDIT LOG')}</b>\n\n{body}", reply_markup=kb
-                    )
-                except TelegramAPIError:
-                    pass
+                ) or "<li><i>empty</i></li>"
+                rich = (
+                    f"<h3>{pe('RULES')} Audit Log</h3><ul>{body}</ul>"
+                    f"<p>{rich_btn('Back', callback_data='staff:open', icon='BACK_ARROW', style='primary')}</p>"
+                )
+                kb = {"inline_keyboard": [[button("Back", callback_data="staff:open", icon="BACK_ARROW", style="primary")]]}
+                await self._edit_card(chat_id, msg_id, rich, kb)
                 await self.api.answer_callback_query(cb_id)
                 return
             else:
@@ -1052,11 +1312,9 @@ class BotRouter:
                 api_errors=self.api.metrics.errors,
                 rate_limits=self.api.metrics.rate_limits,
                 emoji_active=custom_emojis_active(),
+                bio_backend=self.bio.active_backend,
             )
-            try:
-                await self.api.edit_message_text(chat_id, msg_id, t, reply_markup=kb)
-            except TelegramAPIError:
-                pass
+            await self._edit_card(chat_id, msg_id, t, kb)
             return
 
         # Group admin callbacks (strict admin gate!)
@@ -1074,13 +1332,15 @@ class BotRouter:
             await self.api.answer_callback_query(cb_id)
             return
 
+        if data == "guard:open":
+            await self._send_guards_panel(chat_id, edit_msg_id=msg_id)
+            await self.api.answer_callback_query(cb_id)
+            return
+
         if data == "modes:open":
             s = await self.db.get_settings(chat_id)
             t, kb = modes_card(s.mode)
-            try:
-                await self.api.edit_message_text(chat_id, msg_id, t, reply_markup=kb)
-            except TelegramAPIError:
-                pass
+            await self._edit_card(chat_id, msg_id, t, kb)
             await self.api.answer_callback_query(cb_id)
             return
 
@@ -1090,29 +1350,42 @@ class BotRouter:
                 await self.db.update_settings(chat_id, mode=new_mode, raid_until=0)
                 await self.db.add_audit("mode_change", new_mode, chat_id=chat_id, actor_id=user_id)
                 t, kb = modes_card(new_mode)
-                try:
-                    await self.api.edit_message_text(chat_id, msg_id, t, reply_markup=kb)
-                except TelegramAPIError:
-                    pass
+                await self._edit_card(chat_id, msg_id, t, kb)
                 await self.api.answer_callback_query(cb_id, f"Mode: {MODE_META[new_mode][0]}")
                 return
 
         if data.startswith("tog:"):
             fld = data.split(":", 1)[1]
-            allowed_togs = {
+            guard_togs = {
+                "anti_link", "link_bots_always", "link_block_invites",
+                "link_block_shorteners", "link_block_mentions",
+                "anti_bio_link", "bio_check_invites", "bio_block_mentions", "bio_exempt_admins",
+            }
+            set_togs = {
                 "clean_bots", "clean_commands", "clean_inline", "clean_media_only",
                 "keep_pinned", "keep_reply_to_admin", "raid_enabled", "clean_edited_bots",
             }
-            if fld in allowed_togs:
+            if fld in set_togs or fld in guard_togs:
                 s = await self.db.get_settings(chat_id)
                 new_val = not bool(getattr(s, fld))
                 await self.db.update_settings(chat_id, **{fld: new_val})
-                await self._send_settings_panel(chat_id, edit_msg_id=msg_id)
-                await self.api.answer_callback_query(cb_id, f"{fld} → {'ON' if new_val else 'OFF'}")
+                if fld in guard_togs:
+                    await self._send_guards_panel(chat_id, edit_msg_id=msg_id)
+                else:
+                    await self._send_settings_panel(chat_id, edit_msg_id=msg_id)
+                await self.api.answer_callback_query(cb_id, f"{fld} → {'On' if new_val else 'Off'}")
                 return
 
         if data.startswith("cyc:"):
             fld = data.split(":", 1)[1]
+            if fld in {"link_action", "bio_action"}:
+                s = await self.db.get_settings(chat_id)
+                cur = str(getattr(s, fld))
+                nxt = _ACTION_CYCLE[(_ACTION_CYCLE.index(cur) + 1) % len(_ACTION_CYCLE)] if cur in _ACTION_CYCLE else _ACTION_CYCLE[0]
+                await self.db.update_settings(chat_id, **{fld: nxt})
+                await self._send_guards_panel(chat_id, edit_msg_id=msg_id)
+                await self.api.answer_callback_query(cb_id, f"{fld} → {nxt}")
+                return
             cycle = _BOT_DELAY_CYCLE if fld == "bot_delay" else _CMD_DELAY_CYCLE if fld == "cmd_delay" else None
             if cycle:
                 s = await self.db.get_settings(chat_id)
@@ -1128,10 +1401,7 @@ class BotRouter:
             row = await self.db.get_chat_row(chat_id) or {}
             st = await self.db.get_chat_stats(chat_id)
             t, kb = stats_card(str(row.get("title") or ""), s, st)
-            try:
-                await self.api.edit_message_text(chat_id, msg_id, t, reply_markup=kb)
-            except TelegramAPIError:
-                pass
+            await self._edit_card(chat_id, msg_id, t, kb)
             await self.api.answer_callback_query(cb_id)
             return
 
@@ -1140,11 +1410,16 @@ class BotRouter:
             rights = await self.perms.get_bot_rights(self.api, chat_id, self.bot_id, force=True)
             rtt = await self.api.ping()
             q = await self.db.queue_depth()
-            t, kb = diag_card(s, rights, api_rtt_ms=rtt, queue_depth=q, emoji_active=custom_emojis_active())
-            try:
-                await self.api.edit_message_text(chat_id, msg_id, t, reply_markup=kb)
-            except TelegramAPIError:
-                pass
+            t, kb = diag_card(
+                s,
+                rights,
+                api_rtt_ms=rtt,
+                queue_depth=q,
+                emoji_active=custom_emojis_active(),
+                rich_active=rich_messages_active(),
+                bio_backend=self.bio.active_backend,
+            )
+            await self._edit_card(chat_id, msg_id, t, kb)
             await self.api.answer_callback_query(cb_id)
             return
 
