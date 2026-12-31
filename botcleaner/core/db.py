@@ -1085,10 +1085,4 @@ class Database:
                 "SELECT user_id FROM seen_users WHERE chat_id = ? AND username = ?",
                 (int(chat_id), uname),
             ).fetchone()
-            if row:
-                return int(row["user_id"])
-            row = self._conn.execute(
-                "SELECT user_id FROM seen_users WHERE username = ? ORDER BY updated_at DESC LIMIT 1",
-                (uname,),
-            ).fetchone()
             return int(row["user_id"]) if row else None

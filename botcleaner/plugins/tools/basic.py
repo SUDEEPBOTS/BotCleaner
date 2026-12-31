@@ -9,14 +9,19 @@ COMMANDS = ("start", "help", "ping", "stats", "diag", "id", "chatid")
 def setup(registry: PluginRegistry) -> None:
     @registry.command("id", "chatid", description="Show current chat ID and user ID")
     async def id_cmd(ctx: CommandContext) -> None:
+        caller_id = ctx.sender_chat_id if ctx.sender_chat_id else ctx.user_id
         lines = [
             f"{pe('INFO')} <b>ID Info</b>",
             f"• Chat ID: <code>{ctx.chat_id}</code>",
-            f"• Your ID: <code>{ctx.user_id}</code>",
+            f"• Your ID: <code>{caller_id}</code>",
         ]
         rep = ctx.message.get("reply_to_message")
-        if isinstance(rep, dict) and isinstance(rep.get("from"), dict) and rep["from"].get("id"):
-            lines.append(f"• Replied User ID: <code>{rep['from']['id']}</code>")
+        if isinstance(rep, dict) and not (rep.get("forum_topic_created") or rep.get("forum_topic_edited")):
+            r_sc = (rep.get("sender_chat") or {}).get("id")
+            r_u = (rep.get("from") or {}).get("id")
+            rid = r_sc or r_u
+            if rid:
+                lines.append(f"• Replied ID: <code>{rid}</code>")
         await ctx.reply("\n".join(lines), ttl=(30 if ctx.is_group else 0))
 
     @registry.command("plugins", description="List auto-loaded plugins & custom commands", staff_only=True)

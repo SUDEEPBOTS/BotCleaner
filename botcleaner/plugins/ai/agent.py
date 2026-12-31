@@ -449,6 +449,7 @@ _ALL_ADMIN_RIGHTS = (
     "can_change_info",
     "can_invite_users",
     "can_pin_messages",
+    "can_manage_topics",
     "can_manage_stories",
     "can_edit_stories",
     "can_delete_stories",
@@ -494,7 +495,7 @@ def _extract_msg_link_id(chat_id: int, source_message: Optional[dict], args: dic
         c_num, uname, msg_id_str = m.group(1), (m.group(2) or "").lower(), m.group(3)
         if c_num and str(abs(int(chat_id))) != f"100{c_num}":
             continue
-        if uname and cur_uname and uname != cur_uname:
+        if uname and (not cur_uname or uname != cur_uname):
             continue
         try:
             return int(msg_id_str)
@@ -806,7 +807,7 @@ def _extract_username_arg(source_message: Optional[dict], args: dict, bot_userna
         return raw
     if isinstance(source_message, dict):
         text = str(source_message.get("text") or "")
-        for m in re.findall(r"@([A-Za-z0-9_]{3,32})", text):
+        for m in re.findall(r"(?<![A-Za-z0-9._%+-])@([A-Za-z0-9_]{3,32})", text):
             if m.lower() != bot_username.lower():
                 return m
     return ""
@@ -840,31 +841,36 @@ async def _resolve_target_user(
             except Exception:
                 pass
         return None, f"msg#{linked_mid}"
-    if isinstance(source_message, dict):
-        for ent in source_message.get("entities") or []:
-            if isinstance(ent, dict) and ent.get("type") == "text_mention":
-                eu = ent.get("user") or {}
-                eid = eu.get("id")
-                if eid and int(eid) != router.bot_id:
-                    name = f"@{eu['username']}" if eu.get("username") else str(eu.get("first_name") or eid)
-                    return int(eid), name
-        rep = source_message.get("reply_to_message")
-        if isinstance(rep, dict) and not (rep.get("forum_topic_created") or rep.get("forum_topic_edited")):
-            if not is_telegram_system_sender(rep):
-                rf = rep.get("from") or {}
-                rid = rf.get("id")
-                if rid and int(rid) != router.bot_id:
-                    name = f"@{rf['username']}" if rf.get("username") else str(rf.get("first_name") or rid)
-                    return int(rid), name
-    raw_uid = args.get("user_id")
-    if raw_uid is not None:
+    if args.get("user_id") is not None:
         try:
-            uid = int(raw_uid)
+            uid = int(args["user_id"])
             if uid > 0:
                 return uid, str(uid)
         except (TypeError, ValueError):
             pass
-    uname = _extract_username_arg(source_message, args, bot_username=bot_username)
+    arg_uname = str(args.get("username") or "").strip().lstrip("@")
+    if arg_uname and arg_uname.lower() != bot_username.lower() and re.fullmatch(r"[A-Za-z0-9_]{3,32}", arg_uname):
+        uname = arg_uname
+    else:
+        uname = ""
+    if not uname:
+        if isinstance(source_message, dict):
+            for ent in source_message.get("entities") or []:
+                if isinstance(ent, dict) and ent.get("type") == "text_mention":
+                    eu = ent.get("user") or {}
+                    eid = eu.get("id")
+                    if eid:
+                        name = f"@{eu['username']}" if eu.get("username") else str(eu.get("first_name") or eid)
+                        return int(eid), name
+            rep = source_message.get("reply_to_message")
+            if isinstance(rep, dict) and not (rep.get("forum_topic_created") or rep.get("forum_topic_edited")):
+                if not is_telegram_system_sender(rep):
+                    rf = rep.get("from") or {}
+                    rid = rf.get("id")
+                    if rid and int(rid) != router.bot_id:
+                        name = f"@{rf['username']}" if rf.get("username") else str(rf.get("first_name") or rid)
+                        return int(rid), name
+        uname = _extract_username_arg(source_message, args, bot_username=bot_username)
     if uname:
         cached = _seen_users.get((int(chat_id), uname.lower()))
         if cached:
@@ -922,15 +928,19 @@ async def _execute_tool(
         return {"ok": True, "cleared": cleared}
 
     if name == "get_chat_info":
+        caller_id = int(sender_chat_id) if sender_chat_id is not None else int(user_id)
         rep_uid = None
-        if isinstance(source_message, dict) and isinstance(source_message.get("reply_to_message"), dict):
-            rf = source_message["reply_to_message"].get("from") or {}
-            if rf.get("id"):
-                rep_uid = int(rf["id"])
+        if isinstance(source_message, dict):
+            rep = source_message.get("reply_to_message")
+            if isinstance(rep, dict) and not (rep.get("forum_topic_created") or rep.get("forum_topic_edited")):
+                r_sc = (rep.get("sender_chat") or {}).get("id")
+                r_u = (rep.get("from") or {}).get("id")
+                if r_sc or r_u:
+                    rep_uid = int(r_sc or r_u)
         return {
             "chat_id": int(chat_id),
             "chat_type": "group" if is_group else "private",
-            "caller_user_id": int(user_id),
+            "caller_user_id": caller_id,
             "replied_user_id": rep_uid,
         }
 
@@ -1030,6 +1040,10 @@ async def _execute_tool(
 
         try:
             if name == "promote_user":
+                if tstatus == "kicked":
+                    return {"ok": False, "error": f"{target_name} is banned. Unban them before promoting."}
+                if tstatus == "left" or (tstatus == "restricted" and not bool((target_member or {}).get("is_member", True))):
+                    return {"ok": False, "error": f"{target_name} is not in the group."}
                 if tstatus == "administrator" and not bool((target_member or {}).get("can_be_edited")):
                     return {"ok": False, "error": "User is already an admin (promoted by someone else, so I cannot edit their rights)."}
                 level = str(args.get("level") or "normal").strip().lower()
@@ -1121,7 +1135,14 @@ async def _execute_tool(
 
         reason = str(args.get("reason") or "")[:100]
         try:
+            before = await router.api.get_chat_member(chat_id, target_id)
+            b_st = str((before or {}).get("status") or "")
+            b_in = bool((before or {}).get("is_member", True))
             if name == "mute_user":
+                if b_st == "kicked":
+                    return {"ok": False, "error": f"{target_name} is already banned."}
+                if b_st == "left" or (b_st == "restricted" and not b_in):
+                    return {"ok": False, "error": f"{target_name} is not in the group."}
                 dur = _parse_mute_duration(args.get("duration"))
                 if dur is None:
                     return {"ok": False, "error": "Invalid duration. Use e.g. 10m, 2h, 1d (min 30s, max 30d)."}
@@ -1129,20 +1150,28 @@ async def _execute_tool(
                 await db.add_audit("ai_mute", f"target={target_id} dur={dur}s {reason}", chat_id=chat_id, actor_id=user_id)
                 return {"ok": True, "action": "muted", "target": target_name, "duration_sec": dur}
             if name == "unmute_user":
+                if b_st == "kicked":
+                    return {"ok": False, "error": f"{target_name} is banned, not muted. Use unban_user instead."}
+                if b_st == "left":
+                    return {"ok": False, "error": f"{target_name} is not in the group."}
+                if b_st == "member":
+                    return {"ok": False, "error": f"{target_name} is not muted."}
                 await router.api.unrestrict_chat_member(chat_id, target_id)
                 await db.add_audit("ai_unmute", f"target={target_id}", chat_id=chat_id, actor_id=user_id)
                 return {"ok": True, "action": "unmuted", "target": target_name}
             if name == "ban_user":
+                if b_st == "kicked":
+                    return {"ok": False, "error": f"{target_name} is already banned."}
                 await router.api.ban_chat_member(chat_id, target_id)
                 await db.add_audit("ai_ban", f"target={target_id} {reason}", chat_id=chat_id, actor_id=user_id)
                 return {"ok": True, "action": "banned", "target": target_name}
             if name == "unban_user":
-                before = await router.api.get_chat_member(chat_id, target_id)
-                b_st = str((before or {}).get("status") or "")
                 if b_st in {"member", "administrator", "creator"}:
                     return {"ok": False, "error": f"{target_name} is already in the group (not banned)."}
-                if b_st == "restricted" and bool((before or {}).get("is_member", True)):
+                if b_st == "restricted" and b_in:
                     return {"ok": False, "error": f"{target_name} is muted/restricted, not banned. Use unmute_user instead."}
+                if b_st != "kicked":
+                    return {"ok": False, "error": f"{target_name} is not banned (status: {b_st or 'left'})."}
                 await router.api.unban_chat_member(chat_id, target_id, only_if_banned=True)
                 after = await router.api.get_chat_member(chat_id, target_id)
                 if str((after or {}).get("status") or "") == "kicked":
@@ -1150,6 +1179,10 @@ async def _execute_tool(
                 await db.add_audit("ai_unban", f"target={target_id}", chat_id=chat_id, actor_id=user_id)
                 return {"ok": True, "action": "unbanned", "target": target_name}
             if name == "kick_user":
+                if b_st == "kicked":
+                    return {"ok": False, "error": f"{target_name} is already banned (skipped kick to avoid unbanning)."}
+                if b_st == "left" or (b_st == "restricted" and not b_in):
+                    return {"ok": False, "error": f"{target_name} is not in the group."}
                 await router.api.ban_chat_member(chat_id, target_id)
                 await router.api.unban_chat_member(chat_id, target_id, only_if_banned=True)
                 await db.add_audit("ai_kick", f"target={target_id} {reason}", chat_id=chat_id, actor_id=user_id)
@@ -1320,7 +1353,14 @@ async def _run_agent(
             try:
                 t_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
             except Exception:
-                t_args = {}
+                t_args = None
+            if not isinstance(t_args, dict):
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tc.get("id", "call_0"),
+                    "content": json.dumps({"ok": False, "error": "Invalid tool arguments JSON."}),
+                })
+                continue
             result = await _execute_tool(
                 router,
                 chat_id,

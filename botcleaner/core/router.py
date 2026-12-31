@@ -1090,6 +1090,10 @@ class BotRouter:
         return False
 
     async def _resolve_mod_target(self, message: dict, args: List[str]) -> Tuple[Optional[int], str, List[str]]:
+        if args:
+            uid = parse_ascii_int(args[0])
+            if uid is not None and uid > 0:
+                return uid, str(uid), args[1:]
         rep = message.get("reply_to_message")
         if isinstance(rep, dict) and not (rep.get("forum_topic_created") or rep.get("forum_topic_edited")):
             if is_telegram_system_sender(rep):
@@ -1098,10 +1102,6 @@ class BotRouter:
             rid = rf.get("id")
             if rid and int(rid) != CHANNEL_BOT_ID:
                 return int(rid), _bot_display_name(rf), args
-        if args:
-            uid = parse_ascii_int(args[0])
-            if uid is not None and uid > 0 and uid != CHANNEL_BOT_ID:
-                return uid, str(uid), args[1:]
         return None, "", args
 
     async def _cmd_group_moderation(
@@ -1159,17 +1159,36 @@ class BotRouter:
             return
 
 
-        if target_id == self.bot_id:
-            await self._send_temp(chat_id, f"{pe('LOCK')} Cannot target myself.", ttl=15, thread_id=thread_id)
+        if target_id in {self.bot_id, TELEGRAM_SERVICE_ID, CHANNEL_BOT_ID, 1087968824}:
+            await self._send_temp(chat_id, f"{pe('LOCK')} Cannot target this bot or Telegram system accounts.", ttl=15, thread_id=thread_id)
+            return
+        if cmd in {"mute", "ban", "kick"} and target_id == actor_id:
+            await self._send_temp(chat_id, f"{pe('LOCK')} Cannot moderate yourself.", ttl=15, thread_id=thread_id)
             return
         if cmd in {"mute", "unmute", "ban", "unban", "kick"}:
-            admins = await self.perms.get_admin_ids(self.api, chat_id)
+            try:
+                admins = {
+                    int((m.get("user") or {}).get("id"))
+                    for m in await self.api.get_chat_administrators(chat_id)
+                    if (m.get("user") or {}).get("id")
+                }
+            except TelegramAPIError:
+                admins = await self.perms.get_admin_ids(self.api, chat_id)
             if target_id in admins or await self._is_staff(target_id):
                 await self._send_temp(chat_id, f"{pe('LOCK')} Cannot moderate an admin.", ttl=15, thread_id=thread_id)
                 return
 
         try:
+            before = await self.api.get_chat_member(chat_id, target_id) if cmd in {"mute", "unmute", "ban", "unban", "kick"} else {}
+            b_st = str((before or {}).get("status") or "")
+            b_in = bool((before or {}).get("is_member", True))
             if cmd == "mute":
+                if b_st == "kicked":
+                    await self._send_temp(chat_id, f"{pe('INFO')} {esc(target_name)} is already banned.", ttl=20, thread_id=thread_id)
+                    return
+                if b_st == "left" or (b_st == "restricted" and not b_in):
+                    await self._send_temp(chat_id, f"{pe('INFO')} {esc(target_name)} is not in the group.", ttl=20, thread_id=thread_id)
+                    return
                 dur: Optional[int] = None
                 if rest:
                     dur = self._parse_duration_sec(rest[0])
@@ -1187,33 +1206,51 @@ class BotRouter:
                 await self.db.add_audit("mute", f"uid={target_id}{lbl}", chat_id=chat_id, actor_id=actor_id)
                 await self._send_temp(chat_id, f"{pe('MUTE')} Muted {esc(target_name)}{esc(lbl)}.", ttl=25, thread_id=thread_id)
             elif cmd == "unmute":
+                if b_st == "kicked":
+                    await self._send_temp(chat_id, f"{pe('INFO')} {esc(target_name)} is banned, not muted. Use <code>/unban</code>.", ttl=20, thread_id=thread_id)
+                    return
+                if b_st == "left":
+                    await self._send_temp(chat_id, f"{pe('INFO')} {esc(target_name)} is not in the group.", ttl=20, thread_id=thread_id)
+                    return
+                if b_st == "member":
+                    await self._send_temp(chat_id, f"{pe('INFO')} {esc(target_name)} is not muted.", ttl=20, thread_id=thread_id)
+                    return
                 await self.api.unrestrict_chat_member(chat_id, target_id)
                 await self.db.add_audit("unmute", f"uid={target_id}", chat_id=chat_id, actor_id=actor_id)
                 await self._send_temp(chat_id, f"{pe('CHECK_CIRCLE')} Unmuted {esc(target_name)}.", ttl=25, thread_id=thread_id)
             elif cmd == "ban":
+                if b_st == "kicked":
+                    await self._send_temp(chat_id, f"{pe('INFO')} {esc(target_name)} is already banned.", ttl=20, thread_id=thread_id)
+                    return
                 reason = " ".join(rest)[:100]
                 await self.api.ban_chat_member(chat_id, target_id)
                 await self.db.add_audit("ban", f"uid={target_id} {reason}", chat_id=chat_id, actor_id=actor_id)
                 extra = f" — {esc(reason)}" if reason else ""
                 await self._send_temp(chat_id, f"{pe('BAN_BLOCK')} Banned {esc(target_name)}{extra}.", ttl=25, thread_id=thread_id)
             elif cmd == "unban":
-                before = await self.api.get_chat_member(chat_id, target_id)
-                b_st = str((before or {}).get("status") or "")
                 if b_st in {"member", "administrator", "creator"}:
                     await self._send_temp(chat_id, f"{pe('INFO')} {esc(target_name)} is already in the group (not banned).", ttl=20, thread_id=thread_id)
                     return
-                if b_st == "restricted" and bool((before or {}).get("is_member", True)):
+                if b_st == "restricted" and b_in:
                     await self._send_temp(chat_id, f"{pe('INFO')} {esc(target_name)} is muted, not banned. Use <code>/unmute</code>.", ttl=20, thread_id=thread_id)
+                    return
+                if b_st != "kicked":
+                    await self._send_temp(chat_id, f"{pe('INFO')} {esc(target_name)} is not banned (status: <code>{esc(b_st or 'left')}</code>).", ttl=20, thread_id=thread_id)
                     return
                 await self.api.unban_chat_member(chat_id, target_id, only_if_banned=True)
                 after = await self.api.get_chat_member(chat_id, target_id)
-                a_st = str((after or {}).get("status") or "")
-                if a_st == "kicked":
+                if str((after or {}).get("status") or "") == "kicked":
                     await self._send_temp(chat_id, f"{pe('CLOSE')} Unban failed: Telegram still shows {esc(target_name)} as banned. Check bot's Ban Users right.", ttl=25, thread_id=thread_id)
                     return
                 await self.db.add_audit("unban", f"uid={target_id}", chat_id=chat_id, actor_id=actor_id)
                 await self._send_temp(chat_id, f"{pe('CHECK_CIRCLE')} Unbanned {esc(target_name)}.", ttl=25, thread_id=thread_id)
             elif cmd == "kick":
+                if b_st == "kicked":
+                    await self._send_temp(chat_id, f"{pe('INFO')} {esc(target_name)} is already banned (not kicked/unbanned).", ttl=20, thread_id=thread_id)
+                    return
+                if b_st == "left" or (b_st == "restricted" and not b_in):
+                    await self._send_temp(chat_id, f"{pe('INFO')} {esc(target_name)} is not in the group.", ttl=20, thread_id=thread_id)
+                    return
                 await self.api.ban_chat_member(chat_id, target_id)
                 await self.api.unban_chat_member(chat_id, target_id, only_if_banned=True)
                 await self.db.add_audit("kick", f"uid={target_id}", chat_id=chat_id, actor_id=actor_id)
