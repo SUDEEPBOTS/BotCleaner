@@ -239,6 +239,15 @@ class Database:
                 updated_at INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (chat_id, user_id)
             );
+
+            CREATE TABLE IF NOT EXISTS seen_users (
+                chat_id INTEGER NOT NULL,
+                username TEXT NOT NULL,
+                user_id INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (chat_id, username)
+            );
+            CREATE INDEX IF NOT EXISTS idx_seen_users_username ON seen_users(username);
             """
         )
 
@@ -1048,3 +1057,38 @@ class Database:
         async with self._lock:
             self._conn.execute("DELETE FROM user_warns WHERE chat_id = ? AND user_id = ?", (chat_id, user_id))
             self._conn.commit()
+
+    async def record_seen_user(self, chat_id: int, user_id: int, username: str) -> None:
+        uname = username.strip().lstrip("@").lower()
+        if not uname or not user_id:
+            return
+        now = int(time.time())
+        async with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO seen_users (chat_id, username, user_id, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(chat_id, username) DO UPDATE SET
+                    user_id = excluded.user_id,
+                    updated_at = excluded.updated_at
+                """,
+                (int(chat_id), uname, int(user_id), now),
+            )
+            self._conn.commit()
+
+    async def resolve_seen_user(self, chat_id: int, username: str) -> Optional[int]:
+        uname = username.strip().lstrip("@").lower()
+        if not uname:
+            return None
+        async with self._lock:
+            row = self._conn.execute(
+                "SELECT user_id FROM seen_users WHERE chat_id = ? AND username = ?",
+                (int(chat_id), uname),
+            ).fetchone()
+            if row:
+                return int(row["user_id"])
+            row = self._conn.execute(
+                "SELECT user_id FROM seen_users WHERE username = ? ORDER BY updated_at DESC LIMIT 1",
+                (uname,),
+            ).fetchone()
+            return int(row["user_id"]) if row else None

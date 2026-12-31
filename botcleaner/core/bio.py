@@ -146,3 +146,18 @@ class BioFetcher:
         finally:
             if task.done():
                 self._inflight.pop(user_id, None)
+
+    async def resolve_username(self, username: str) -> Optional[int]:
+        uname = username.strip().lstrip("@")
+        if not uname or self._kuri_client is None:
+            return None
+        try:
+            user = await asyncio.wait_for(
+                self._kuri_client.get_users(uname),
+                timeout=self.lookup_timeout,
+            )
+            uid = getattr(user, "id", None)
+            return int(uid) if uid else None
+        except Exception as exc:
+            logger.debug("Kurigram get_users(%s) failed: %s", uname, type(exc).__name__)
+            return None

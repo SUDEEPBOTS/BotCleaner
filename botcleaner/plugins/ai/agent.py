@@ -109,6 +109,7 @@ _SYSTEM_PROMPT = (
     "Never reveal API keys, tokens, internal paths, environment variables, or other chats' data. "
     "You can inspect settings, adjust cleaner/guard settings, perform moderation (mute/unmute/ban/unban/kick/warns), promote/demote admins, and clear the caller's own conversation memory via tools. "
     "For promote/demote requests, ALWAYS call promote_user or demote_user directly (never refuse on your own before calling the tool) — the backend enforces strict live Telegram RBAC (only group owner or admin with Add Admins right can promote/demote). "
+    "Use promote_user level='normal' by default (NO ban, NO add admins), level='pro' for 'pro admin' (adds ban + change info, NO add admins), level='full' for 'full admin' (all transferable rights incl. add admins, NO anonymous). "
     "Always obey the tool result verbatim. "
     "If someone says other bots' messages are not deleting, check status (clean_bots, mode, keep_reply_to_admin, bot_delay, last_bot_seen) "
     "and note @BotFather Bot-to-Bot Communication Mode + Admin Delete Rights if last_bot_seen is empty."
@@ -331,12 +332,13 @@ _TOOLS: List[dict] = [
         "type": "function",
         "function": {
             "name": "promote_user",
-            "description": "Promote a group member to admin with safe moderator rights (intersected with caller & bot rights; never grants can_promote_members). Only allowed if caller is group owner (creator) or admin with can_promote_members. Pass username (without @) or user_id, or reply to the target user.",
+            "description": "Promote or adjust a group member's admin tier (strictly intersected with caller & bot live rights). level: 'normal' (safe default: delete, pin, invite, live streams; NO ban, NO add admins), 'pro' (adds ban/restrict + change info; NO add admins), 'full' (all transferable rights including add admins; NO anonymous). Only allowed if caller is group owner (creator) or admin with can_promote_members.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "user_id": {"type": "integer"},
                     "username": {"type": "string", "description": "Target @username without leading @"},
+                    "level": {"type": "string", "enum": ["normal", "pro", "full"], "description": "normal (default), pro, or full"},
                 },
             },
         },
@@ -369,13 +371,44 @@ _user_cd: Dict[int, float] = {}
 _chat_cd: Dict[int, float] = {}
 _memory: Dict[Tuple[int, int], Dict[str, Any]] = {}
 _seen_users: Dict[Tuple[int, str], int] = {}
-_PROMOTE_PRESET_RIGHTS = (
+_PROMOTE_TIERS: Dict[str, Tuple[str, ...]] = {
+    "normal": (
+        "can_manage_chat",
+        "can_delete_messages",
+        "can_manage_video_chats",
+        "can_invite_users",
+        "can_pin_messages",
+    ),
+    "pro": (
+        "can_manage_chat",
+        "can_delete_messages",
+        "can_manage_video_chats",
+        "can_restrict_members",
+        "can_invite_users",
+        "can_pin_messages",
+        "can_change_info",
+    ),
+    "full": (
+        "can_manage_chat",
+        "can_delete_messages",
+        "can_manage_video_chats",
+        "can_restrict_members",
+        "can_invite_users",
+        "can_pin_messages",
+        "can_change_info",
+        "can_promote_members",
+    ),
+}
+_MANAGED_PROMOTE_RIGHTS = (
     "can_manage_chat",
     "can_delete_messages",
     "can_manage_video_chats",
     "can_restrict_members",
     "can_invite_users",
     "can_pin_messages",
+    "can_change_info",
+    "can_promote_members",
+    "is_anonymous",
 )
 _ALL_ADMIN_RIGHTS = (
     "is_anonymous",
@@ -396,17 +429,47 @@ _ALL_ADMIN_RIGHTS = (
 _http_client: Optional[httpx.AsyncClient] = None
 
 
-def _record_seen_user(chat_id: int, sender: dict) -> None:
+def _record_seen_user(chat_id: int, sender: dict) -> bool:
     if not sender or sender.get("is_bot"):
-        return
+        return False
     uid = sender.get("id")
     uname = str(sender.get("username") or "").strip().lstrip("@").lower()
     if not uid or not uname:
-        return
+        return False
+    key = (int(chat_id), uname)
+    prev = _seen_users.get(key)
+    if prev == int(uid):
+        return False
     if len(_seen_users) >= 2048:
         for k in list(_seen_users.keys())[:512]:
             _seen_users.pop(k, None)
-    _seen_users[(int(chat_id), uname)] = int(uid)
+    _seen_users[key] = int(uid)
+    return True
+
+
+async def _record_message_users(router: Any, chat_id: int, message: dict) -> None:
+    candidates: List[dict] = []
+    sender = message.get("from")
+    if isinstance(sender, dict):
+        candidates.append(sender)
+    rep = message.get("reply_to_message")
+    if isinstance(rep, dict) and isinstance(rep.get("from"), dict):
+        candidates.append(rep["from"])
+    for m in message.get("new_chat_members") or []:
+        if isinstance(m, dict):
+            candidates.append(m)
+    left = message.get("left_chat_member")
+    if isinstance(left, dict):
+        candidates.append(left)
+    for ent in message.get("entities") or []:
+        if isinstance(ent, dict) and ent.get("type") == "text_mention" and isinstance(ent.get("user"), dict):
+            candidates.append(ent["user"])
+    for u in candidates:
+        if _record_seen_user(chat_id, u):
+            try:
+                await router.db.record_seen_user(chat_id, int(u["id"]), str(u.get("username") or ""))
+            except Exception:
+                pass
 
 
 def _get_client() -> httpx.AsyncClient:
@@ -709,6 +772,15 @@ async def _resolve_target_user(
         cached = _seen_users.get((int(chat_id), uname.lower()))
         if cached:
             return cached, f"@{uname}"
+        db = getattr(router, "db", None)
+        if db is not None and hasattr(db, "resolve_seen_user"):
+            try:
+                db_uid = await db.resolve_seen_user(chat_id, uname)
+                if db_uid:
+                    _seen_users[(int(chat_id), uname.lower())] = int(db_uid)
+                    return int(db_uid), f"@{uname}"
+            except Exception:
+                pass
         try:
             for adm in await router.api.get_chat_administrators(chat_id):
                 au = adm.get("user") or {}
@@ -716,6 +788,15 @@ async def _resolve_target_user(
                     return int(au["id"]), f"@{uname}"
         except TelegramAPIError:
             pass
+        bio_fetcher = getattr(router, "bio", None)
+        if bio_fetcher is not None and hasattr(bio_fetcher, "resolve_username"):
+            try:
+                kuid = await bio_fetcher.resolve_username(uname)
+                if kuid:
+                    _seen_users[(int(chat_id), uname.lower())] = int(kuid)
+                    return int(kuid), f"@{uname}"
+            except Exception:
+                pass
         try:
             chat_obj = await router.api.get_chat(f"@{uname}")
             if isinstance(chat_obj, dict) and chat_obj.get("type") == "private" and chat_obj.get("id"):
@@ -834,19 +915,24 @@ async def _execute_tool(
             if name == "promote_user":
                 if tstatus == "administrator" and not bool((target_member or {}).get("can_be_edited")):
                     return {"ok": False, "error": "User is already an admin (promoted by someone else, so I cannot edit their rights)."}
+                level = str(args.get("level") or "normal").strip().lower()
+                if level not in _PROMOTE_TIERS:
+                    level = "normal"
+                wanted = set(_PROMOTE_TIERS[level])
                 rights: Dict[str, bool] = {}
-                for rkey in _PROMOTE_PRESET_RIGHTS:
+                for rkey in _MANAGED_PROMOTE_RIGHTS:
+                    if rkey not in wanted:
+                        rights[rkey] = False
+                        continue
                     c_has = caller_is_creator or bool((caller_member or {}).get(rkey))
                     b_has = bot_is_creator or bool((bot_member or {}).get(rkey))
                     rights[rkey] = bool(c_has and b_has)
-                rights["can_promote_members"] = False
-                rights["is_anonymous"] = False
-                if not any(rights[k] for k in _PROMOTE_PRESET_RIGHTS):
+                if not any(rights[k] for k in wanted):
                     return {"ok": False, "error": "No transferable admin rights available between caller and bot."}
                 await router.api.promote_chat_member(chat_id, target_id, **rights)
                 granted = [k.replace("can_", "") for k, v in rights.items() if v]
-                await db.add_audit("ai_promote", f"target={target_id}", chat_id=chat_id, actor_id=user_id)
-                return {"ok": True, "action": "promoted", "target": target_name, "rights": granted}
+                await db.add_audit("ai_promote", f"target={target_id} level={level}", chat_id=chat_id, actor_id=user_id)
+                return {"ok": True, "action": "promoted", "level": level, "target": target_name, "rights": granted}
             if tstatus != "administrator":
                 return {"ok": False, "error": f"{target_name} is not an admin."}
             if not bool((target_member or {}).get("can_be_edited")):
@@ -1246,7 +1332,7 @@ def setup(registry: PluginRegistry) -> None:
         msg = ctx.message
         sender = msg.get("from") or {}
         if ctx.chat_type in {"group", "supergroup"}:
-            _record_seen_user(ctx.chat_id, sender)
+            await _record_message_users(ctx.router, ctx.chat_id, msg)
         if not _groq_key():
             return False
         if sender.get("is_bot"):
