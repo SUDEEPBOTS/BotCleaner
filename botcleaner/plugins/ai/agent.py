@@ -427,7 +427,52 @@ _ALL_ADMIN_RIGHTS = (
     "can_post_messages",
     "can_edit_messages",
 )
+_msg_authors: Dict[Tuple[int, int], Tuple[int, str]] = {}
+_chat_usernames: Dict[int, str] = {}
+_MSG_LINK_RE = re.compile(r"(?:https?://)?(?:t\.me|telegram\.me)/(?:c/(\d+)|([A-Za-z0-9_]{4,32}))/(\d+)", re.I)
 _http_client: Optional[httpx.AsyncClient] = None
+
+
+def _record_msg_author(chat_id: int, msg_obj: dict) -> None:
+    chat = msg_obj.get("chat") or {}
+    c_uname = str(chat.get("username") or "").strip().lower()
+    if c_uname:
+        _chat_usernames[int(chat_id)] = c_uname
+    mid = msg_obj.get("message_id")
+    sender = msg_obj.get("from")
+    if not mid or not isinstance(sender, dict) or sender.get("is_bot"):
+        return
+    uid = sender.get("id")
+    if not uid:
+        return
+    if len(_msg_authors) >= 12000:
+        for k in list(_msg_authors.keys())[:2000]:
+            _msg_authors.pop(k, None)
+    label = f"@{sender['username']}" if sender.get("username") else str(sender.get("first_name") or uid)
+    _msg_authors[(int(chat_id), int(mid))] = (int(uid), label)
+
+
+def _extract_msg_link_id(chat_id: int, source_message: Optional[dict], args: dict) -> Optional[int]:
+    texts: List[str] = []
+    if args.get("message_link"):
+        texts.append(str(args["message_link"]))
+    if isinstance(source_message, dict):
+        texts.append(str(source_message.get("text") or ""))
+    cur_uname = _chat_usernames.get(int(chat_id), "")
+    for txt in texts:
+        m = _MSG_LINK_RE.search(txt)
+        if not m:
+            continue
+        c_num, uname, msg_id_str = m.group(1), (m.group(2) or "").lower(), m.group(3)
+        if c_num and str(abs(int(chat_id))) != f"100{c_num}":
+            continue
+        if uname and cur_uname and uname != cur_uname:
+            continue
+        try:
+            return int(msg_id_str)
+        except ValueError:
+            continue
+    return None
 
 
 def _record_seen_user(chat_id: int, sender: dict) -> bool:
@@ -449,13 +494,16 @@ def _record_seen_user(chat_id: int, sender: dict) -> bool:
 
 
 async def _record_message_users(router: Any, chat_id: int, message: dict) -> None:
+    _record_msg_author(chat_id, message)
     candidates: List[dict] = []
     sender = message.get("from")
     if isinstance(sender, dict):
         candidates.append(sender)
     rep = message.get("reply_to_message")
-    if isinstance(rep, dict) and isinstance(rep.get("from"), dict):
-        candidates.append(rep["from"])
+    if isinstance(rep, dict):
+        _record_msg_author(chat_id, rep)
+        if isinstance(rep.get("from"), dict):
+            candidates.append(rep["from"])
     for m in message.get("new_chat_members") or []:
         if isinstance(m, dict):
             candidates.append(m)
@@ -744,6 +792,26 @@ async def _resolve_target_user(
     *,
     bot_username: str = "",
 ) -> Tuple[Optional[int], str]:
+    linked_mid = _extract_msg_link_id(chat_id, source_message, args)
+    if linked_mid is not None:
+        cached_author = _msg_authors.get((int(chat_id), int(linked_mid)))
+        if cached_author:
+            return cached_author
+        bio_fetcher = getattr(router, "bio", None)
+        kuri = getattr(bio_fetcher, "_kuri_client", None) if bio_fetcher is not None else None
+        if kuri is not None:
+            try:
+                km = await kuri.get_messages(int(chat_id), int(linked_mid))
+                fu = getattr(km, "from_user", None)
+                fuid = getattr(fu, "id", None) if fu else None
+                if fuid and int(fuid) != router.bot_id:
+                    funame = getattr(fu, "username", None)
+                    fname = f"@{funame}" if funame else str(getattr(fu, "first_name", None) or fuid)
+                    _msg_authors[(int(chat_id), int(linked_mid))] = (int(fuid), fname)
+                    return int(fuid), fname
+            except Exception:
+                pass
+        return None, f"msg#{linked_mid}"
     if isinstance(source_message, dict):
         for ent in source_message.get("entities") or []:
             if isinstance(ent, dict) and ent.get("type") == "text_mention":
@@ -957,6 +1025,11 @@ async def _execute_tool(
             router, chat_id, source_message, args, bot_username=str(router.bot_username or "")
         )
         if target_id is None:
+            if target_name.startswith("msg#"):
+                return {
+                    "ok": False,
+                    "error": f"Could not fetch sender of {target_name} (not seen after bot restart). Reply directly to their message or share their @username / user_id.",
+                }
             if target_name.startswith("@"):
                 return {
                     "ok": False,
@@ -1365,7 +1438,7 @@ def setup(registry: PluginRegistry) -> None:
         if ctx.chat_type in {"group", "supergroup"}:
             if bot_uname and f"@{bot_uname}" in text.lower():
                 triggered = True
-                prompt = text.replace(f"@{ctx.router.bot_username}", "").replace(f"@{bot_uname}", "").strip()
+                prompt = re.sub(rf"@{re.escape(bot_uname)}", "", text, flags=re.I).strip()
             else:
                 rep = msg.get("reply_to_message")
                 if isinstance(rep, dict) and (rep.get("from") or {}).get("id") == ctx.router.bot_id:
