@@ -12,14 +12,15 @@ from .bio import BioFetcher
 from .cleaner import CleanerScheduler, TELEGRAM_DELETE_MAX_AGE_SEC
 from .config import Config, parse_ascii_int
 from .db import Database
-from .emoji import button, custom_emojis_active, esc, pe, rich_btn, rich_messages_active
+from .emoji import button, custom_emojis_active, esc, pe, rich_btn, rich_messages_active, small_caps
 from .filters import scan_bio, scan_message_links
-from .modes import MODE_KEYS, MODE_META, RaidTracker, evaluate_message, extract_command, is_telegram_system_sender
+from .modes import CHANNEL_BOT_ID, MODE_KEYS, MODE_META, RaidTracker, evaluate_message, extract_command, is_telegram_system_sender
 from .permissions import PermissionCache
 from .ui import (
     diag_card,
     fmt_ago,
     fmt_uptime,
+    group_help_redirect_card,
     guards_card,
     help_card,
     modes_card,
@@ -344,9 +345,9 @@ class BotRouter:
         elif action == "warn" and not is_bot:
             count = await self.db.add_warn(chat_id, user_id, label)
             if count >= max(1, warn_limit):
-                await self.db.reset_warns(chat_id, user_id)
                 try:
                     await self.api.restrict_chat_member(chat_id, user_id, until_date=int(time.time()) + 3600)
+                    await self.db.reset_warns(chat_id, user_id)
                     notice = f"{pe('MUTE')} {esc(display_name)} muted (1h) — reached <code>{count}/{warn_limit}</code> warnings."
                 except TelegramAPIError:
                     notice = f"{pe('WARNING')} {esc(display_name)} — warning <code>{count}/{warn_limit}</code> ({esc(label)})."
@@ -372,7 +373,7 @@ class BotRouter:
             return False
         sender = message.get("from") or {}
         sender_id = int(sender.get("id") or 0)
-        if not sender_id or sender_id == self.bot_id:
+        if not sender_id or sender_id == self.bot_id or sender_id == CHANNEL_BOT_ID:
             return False
         sender_is_bot = bool(sender.get("is_bot"))
         settings = await self.db.get_settings(chat_id)
@@ -559,11 +560,32 @@ class BotRouter:
 
         # --- Public commands ---
         if cmd == "start":
+            # Support DM deep-links: ?start=help | admin | modes | guards | setup | staff
+            if not is_group and args:
+                payload = args[0].strip().lower()
+                dl_map = {
+                    "help": "overview",
+                    "overview": "overview",
+                    "admin": "admin",
+                    "modes": "modes",
+                    "guards": "guards",
+                    "b2b": "b2b",
+                    "setup": "b2b",
+                    "staff": "staff",
+                }
+                if payload in dl_map:
+                    t, kb = help_card(dl_map[payload], maint, is_staff=is_staff)
+                    await self._send_temp(chat_id, t, reply_markup=kb, thread_id=thread_id, rich=True)
+                    return True
             t, kb = start_card(self.bot_username, self.config, maint, is_group=is_group)
             await self._send_temp(chat_id, t, reply_markup=kb, ttl=(90 if is_group else 0), thread_id=thread_id, rich=True)
             return True
 
         if cmd == "help":
+            if is_group and self.bot_username:
+                t, kb = group_help_redirect_card(self.bot_username)
+                await self._send_temp(chat_id, t, reply_markup=kb, ttl=45, thread_id=thread_id, rich=True)
+                return True
             t, kb = help_card("overview", maint, is_staff=is_staff)
             await self._send_temp(chat_id, t, reply_markup=kb, ttl=(120 if is_group else 0), thread_id=thread_id, rich=True)
             return True
@@ -743,9 +765,10 @@ class BotRouter:
 
         # --- Group admin commands ---
         group_cmds = {
-            "settings", "modes", "mode", "stats", "diag", "cleanbots", "purge",
+            "settings", "panel", "modes", "mode", "stats", "diag", "cleanbots", "purge",
             "wl", "bl", "cmdwl", "timer", "cmdtimer", "setlog", "clearlog", "night", "raid",
             "guards", "link", "linkaction", "linkwl", "bio", "bioaction", "biowl", "biokw", "warnlimit",
+            "reload", "del", "warns", "resetwarns", "mute", "unmute", "ban", "unban", "kick",
         }
         if cmd not in group_cmds:
             return False
@@ -758,8 +781,24 @@ class BotRouter:
             await self._send_temp(chat_id, f"{pe('LOCK')} Group admins only.", ttl=15, thread_id=thread_id)
             return True
 
-        if cmd == "settings":
+        if cmd in {"settings", "panel"}:
             await self._send_settings_panel(chat_id, thread_id=thread_id)
+            return True
+
+        if cmd == "reload":
+            admins = await self.perms.get_admin_ids(self.api, chat_id, force=True)
+            rights = await self.perms.get_bot_rights(self.api, chat_id, self.bot_id, force=True)
+            del_txt = "ok" if rights.can_delete_messages else "missing delete right"
+            await self._send_temp(
+                chat_id,
+                f"{pe('REFRESH')} Refreshed <code>{len(admins)}</code> admin(s) · status: <code>{esc(del_txt)}</code>",
+                ttl=20,
+                thread_id=thread_id,
+            )
+            return True
+
+        if cmd in {"del", "warns", "resetwarns", "mute", "unmute", "ban", "unban", "kick"}:
+            await self._cmd_group_moderation(cmd, message, chat_id, user_id, args, thread_id)
             return True
 
         if cmd == "modes":
@@ -961,6 +1000,154 @@ class BotRouter:
             return True
 
         return False
+
+    @staticmethod
+    def _parse_duration_sec(token: str) -> Optional[int]:
+        s = token.strip().lower()
+        if not s:
+            return None
+        mult = 1
+        if s.endswith(("s", "m", "h", "d")):
+            unit = s[-1]
+            s = s[:-1]
+            mult = {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit]
+        val = parse_ascii_int(s)
+        if val is None or val <= 0:
+            return None
+        return min(365 * 86400, val * mult)
+
+    async def _require_admin_right(self, chat_id: int, user_id: int, right: str, sender_chat_id: Optional[int]) -> bool:
+        if await self._is_staff(user_id) or (sender_chat_id is not None and int(sender_chat_id) == chat_id):
+            return True
+        try:
+            member = await self.api.get_chat_member(chat_id, user_id)
+        except TelegramAPIError:
+            return False
+        status = str((member or {}).get("status") or "")
+        if status == "creator":
+            return True
+        if status == "administrator":
+            return bool((member or {}).get(right))
+        return False
+
+    async def _resolve_mod_target(self, message: dict, args: List[str]) -> Tuple[Optional[int], str, List[str]]:
+        rep = message.get("reply_to_message")
+        if isinstance(rep, dict) and not (rep.get("forum_topic_created") or rep.get("forum_topic_edited")):
+            if is_telegram_system_sender(rep):
+                return None, "", args
+            rf = rep.get("from") or {}
+            rid = rf.get("id")
+            if rid and int(rid) != CHANNEL_BOT_ID:
+                return int(rid), _bot_display_name(rf), args
+        if args:
+            uid = parse_ascii_int(args[0])
+            if uid is not None and uid > 0 and uid != CHANNEL_BOT_ID:
+                return uid, str(uid), args[1:]
+        return None, "", args
+
+    async def _cmd_group_moderation(
+        self,
+        cmd: str,
+        message: dict,
+        chat_id: int,
+        actor_id: int,
+        args: List[str],
+        thread_id: Optional[int],
+    ) -> None:
+        sender_chat_id = (message.get("sender_chat") or {}).get("id")
+        if cmd == "del":
+            if not await self._require_admin_right(chat_id, actor_id, "can_delete_messages", sender_chat_id):
+                await self._send_temp(chat_id, f"{pe('LOCK')} Requires delete permission.", ttl=15, thread_id=thread_id)
+                return
+            rep = message.get("reply_to_message")
+            if not isinstance(rep, dict) or not rep.get("message_id") or rep.get("forum_topic_created") or rep.get("forum_topic_edited"):
+                await self._send_temp(chat_id, "Reply to a message with <code>/del</code>.", ttl=15, thread_id=thread_id)
+                return
+            ids = [int(rep["message_id"]), int(message["message_id"])]
+            try:
+                await self.api.delete_messages(chat_id, ids)
+                await self.db.remove_tracked(chat_id, ids)
+            except TelegramAPIError as exc:
+                await self._send_temp(chat_id, f"{pe('CLOSE')} Failed: <code>{esc(exc.description)}</code>", ttl=15, thread_id=thread_id)
+            return
+
+        if cmd in {"mute", "unmute", "ban", "unban", "kick"}:
+            if not await self._require_admin_right(chat_id, actor_id, "can_restrict_members", sender_chat_id):
+                await self._send_temp(chat_id, f"{pe('LOCK')} Requires restrict/ban permission.", ttl=15, thread_id=thread_id)
+                return
+
+        target_id, target_name, rest = await self._resolve_mod_target(message, args)
+        if target_id is None:
+            await self._send_temp(chat_id, f"Reply to a user or pass <code>user_id</code> for <code>/{cmd}</code>.", ttl=18, thread_id=thread_id)
+            return
+
+        if cmd == "warns":
+            count, reason = await self.db.get_warns(chat_id, target_id)
+            s = await self.db.get_settings(chat_id)
+            extra = f" · last: <code>{esc(reason)}</code>" if reason else ""
+            await self._send_temp(
+                chat_id,
+                f"{pe('WARNING')} {esc(target_name)}: <code>{count}/{s.warn_limit}</code> warning(s){extra}",
+                ttl=25,
+                thread_id=thread_id,
+            )
+            return
+
+        if cmd == "resetwarns":
+            await self.db.reset_warns(chat_id, target_id)
+            await self.db.add_audit("resetwarns", f"uid={target_id}", chat_id=chat_id, actor_id=actor_id)
+            await self._send_temp(chat_id, f"{pe('CHECK_CIRCLE')} Warnings cleared for {esc(target_name)}.", ttl=20, thread_id=thread_id)
+            return
+
+        # Safety: never moderate self or group admins
+        if target_id == self.bot_id:
+            await self._send_temp(chat_id, f"{pe('LOCK')} Cannot target myself.", ttl=15, thread_id=thread_id)
+            return
+        if cmd in {"mute", "unmute", "ban", "unban", "kick"}:
+            admins = await self.perms.get_admin_ids(self.api, chat_id)
+            if target_id in admins or await self._is_staff(target_id):
+                await self._send_temp(chat_id, f"{pe('LOCK')} Cannot moderate an admin.", ttl=15, thread_id=thread_id)
+                return
+
+        try:
+            if cmd == "mute":
+                dur: Optional[int] = None
+                if rest:
+                    dur = self._parse_duration_sec(rest[0])
+                    if dur is None or dur < 30:
+                        await self._send_temp(
+                            chat_id,
+                            "Invalid duration. Use e.g. <code>30s</code>, <code>10m</code>, <code>2h</code>, <code>1d</code> (min 30s).",
+                            ttl=20,
+                            thread_id=thread_id,
+                        )
+                        return
+                until = int(time.time()) + dur if dur else 0
+                await self.api.restrict_chat_member(chat_id, target_id, until_date=until)
+                lbl = f" ({rest[0]})" if dur else ""
+                await self.db.add_audit("mute", f"uid={target_id}{lbl}", chat_id=chat_id, actor_id=actor_id)
+                await self._send_temp(chat_id, f"{pe('MUTE')} Muted {esc(target_name)}{esc(lbl)}.", ttl=25, thread_id=thread_id)
+            elif cmd == "unmute":
+                await self.api.unrestrict_chat_member(chat_id, target_id)
+                await self.db.add_audit("unmute", f"uid={target_id}", chat_id=chat_id, actor_id=actor_id)
+                await self._send_temp(chat_id, f"{pe('CHECK_CIRCLE')} Unmuted {esc(target_name)}.", ttl=25, thread_id=thread_id)
+            elif cmd == "ban":
+                reason = " ".join(rest)[:100]
+                await self.api.ban_chat_member(chat_id, target_id)
+                await self.db.add_audit("ban", f"uid={target_id} {reason}", chat_id=chat_id, actor_id=actor_id)
+                extra = f" — {esc(reason)}" if reason else ""
+                await self._send_temp(chat_id, f"{pe('BAN_BLOCK')} Banned {esc(target_name)}{extra}.", ttl=25, thread_id=thread_id)
+            elif cmd == "unban":
+                await self.api.unban_chat_member(chat_id, target_id, only_if_banned=True)
+                await self.db.add_audit("unban", f"uid={target_id}", chat_id=chat_id, actor_id=actor_id)
+                await self._send_temp(chat_id, f"{pe('CHECK_CIRCLE')} Unbanned {esc(target_name)}.", ttl=25, thread_id=thread_id)
+            elif cmd == "kick":
+                await self.api.ban_chat_member(chat_id, target_id)
+                await self.api.unban_chat_member(chat_id, target_id, only_if_banned=True)
+                await self.db.add_audit("kick", f"uid={target_id}", chat_id=chat_id, actor_id=actor_id)
+                await self._send_temp(chat_id, f"{pe('LOGOUT_EXIT')} Kicked {esc(target_name)}.", ttl=25, thread_id=thread_id)
+        except TelegramAPIError as exc:
+            await self._send_temp(chat_id, f"{pe('CLOSE')} Failed: <code>{esc(exc.description)}</code>", ttl=20, thread_id=thread_id)
 
     async def _cmd_bot_list(
         self,
@@ -1254,11 +1441,11 @@ class BotRouter:
                 pass
             return
 
-        # Help pagination (allowed for everyone)
+        # Help pagination (allowed for everyone; NEVER render Staff tab in public groups!)
         if data.startswith("help:"):
             page = data.split(":", 1)[1]
             maint = await self.db.get_maintenance()
-            t, kb = help_card(page, maint, is_staff=is_staff)
+            t, kb = help_card(page, maint, is_staff=(is_staff and not is_group))
             await self._edit_card(chat_id, msg_id, t, kb)
             await self.api.answer_callback_query(cb_id)
             return

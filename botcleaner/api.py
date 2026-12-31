@@ -98,19 +98,15 @@ class TelegramAPIError(Exception):
     @property
     def is_rich_unsupported_error(self) -> bool:
         desc = self.description.lower()
-        return self.code in {400, 404} and any(
-            marker in desc
-            for marker in (
-                "sendrichmessage",
-                "rich_message",
-                "unknown method",
-                "method not found",
-                "rich message",
-                "unsupported tag",
-                "tg-button",
-                "details",
-            )
-        )
+        if self.code == 404 and ("not found" in desc or "sendrichmessage" in desc):
+            return True
+        if self.code == 400 and (
+            "method not found" in desc
+            or "unknown method" in desc
+            or ("unknown parameter" in desc and "rich_message" in desc)
+        ):
+            return True
+        return False
 
 
 @dataclass
@@ -242,6 +238,17 @@ class TelegramAPI:
                 stripped = strip_premium_reply_markup(clean["reply_markup"])
                 if stripped != clean["reply_markup"]:
                     clean["reply_markup"] = stripped
+                    changed = True
+            if isinstance(clean.get("rich_message"), dict) and isinstance(clean["rich_message"].get("html"), str):
+                import re
+                rm_html = clean["rich_message"]["html"]
+                new_html = rm_html
+                if is_emoji and "<tg-emoji" in new_html:
+                    new_html = strip_premium_markup_text(new_html)
+                if is_style and "style=" in new_html:
+                    new_html = re.sub(r'(<tg-button\b[^>]*?)\s+style="[^"]*"', r"\1", new_html, flags=re.IGNORECASE)
+                if new_html != rm_html:
+                    clean["rich_message"] = dict(clean["rich_message"], html=new_html)
                     changed = True
             if not changed:
                 raise
@@ -416,6 +423,64 @@ class TelegramAPI:
                         "can_add_web_page_previews": False,
                     },
                     "until_date": until_date,
+                },
+                max_retries=1,
+            )
+        )
+
+    async def unban_chat_member(
+        self,
+        chat_id: int | str,
+        user_id: int,
+        *,
+        only_if_banned: bool = True,
+    ) -> bool:
+        return bool(
+            await self.call(
+                "unbanChatMember",
+                {
+                    "chat_id": chat_id,
+                    "user_id": user_id,
+                    "only_if_banned": only_if_banned,
+                },
+                max_retries=1,
+            )
+        )
+
+    async def unrestrict_chat_member(
+        self,
+        chat_id: int | str,
+        user_id: int,
+    ) -> bool:
+        """Restore the group's own default permissions (never elevates rights)."""
+        default_perms = {
+            "can_send_messages": True,
+            "can_send_audios": True,
+            "can_send_documents": True,
+            "can_send_photos": True,
+            "can_send_videos": True,
+            "can_send_video_notes": True,
+            "can_send_voice_notes": True,
+            "can_send_polls": True,
+            "can_send_other_messages": True,
+            "can_add_web_page_previews": True,
+        }
+        try:
+            chat = await self.get_chat(chat_id)
+            chat_perms = (chat or {}).get("permissions")
+            if isinstance(chat_perms, dict) and chat_perms:
+                perms = chat_perms
+            else:
+                perms = default_perms
+        except TelegramAPIError:
+            perms = default_perms
+        return bool(
+            await self.call(
+                "restrictChatMember",
+                {
+                    "chat_id": chat_id,
+                    "user_id": user_id,
+                    "permissions": perms,
                 },
                 max_retries=1,
             )

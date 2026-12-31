@@ -56,7 +56,11 @@ def _make_fake_api():
     api.delete_messages.side_effect = delete_messages
     api.answer_callback_query.side_effect = answer_cb
     api.get_chat_administrators.return_value = [{"user": {"id": 111}}]
-    api.get_chat_member.return_value = {"status": "administrator", "can_delete_messages": True}
+    api.get_chat_member.return_value = {
+        "status": "administrator",
+        "can_delete_messages": True,
+        "can_restrict_members": True,
+    }
     api.ping.return_value = 18.0
     return api
 
@@ -323,6 +327,173 @@ class CleanerAndRouterTest(unittest.IsolatedAsyncioTestCase):
         deleted = await self.sched.flush_once()
         self.assertEqual(deleted, 0)
         self.assertEqual(await self.db.queue_depth(), 1)
+
+    async def test_group_help_redirects_to_dm_and_deeplink_opens_rich_help(self):
+        await self.router.handle_update({
+            "update_id": 40,
+            "message": {
+                "message_id": 500,
+                "chat": {"id": -1001, "type": "supergroup", "title": "G"},
+                "from": {"id": 555, "is_bot": False},
+                "text": "/help",
+            },
+        })
+        self.assertIn("start=help", self.api.sent[-1][1])
+
+        self.api.sent.clear()
+        await self.router.handle_update({
+            "update_id": 41,
+            "message": {
+                "message_id": 501,
+                "chat": {"id": 555, "type": "private"},
+                "from": {"id": 555, "is_bot": False},
+                "text": "/start admin",
+            },
+        })
+        self.assertIn("Group Admin", self.api.sent[-1][1])
+
+    async def test_gc_admin_moderation_commands_and_admin_protection(self):
+        await self.db.upsert_chat(-1001, "supergroup", "G")
+        # Non-admin blocked from /ban
+        await self.router.handle_update({
+            "update_id": 50,
+            "message": {
+                "message_id": 600,
+                "chat": {"id": -1001, "type": "supergroup"},
+                "from": {"id": 555, "is_bot": False},
+                "text": "/ban 333",
+            },
+        })
+        self.api.ban_chat_member.assert_not_awaited()
+
+        # Admin cannot mute another admin (111)
+        await self.router.handle_update({
+            "update_id": 51,
+            "message": {
+                "message_id": 601,
+                "chat": {"id": -1001, "type": "supergroup"},
+                "from": {"id": 111, "is_bot": False},
+                "text": "/mute 111 10m",
+            },
+        })
+        self.api.restrict_chat_member.assert_not_awaited()
+
+        # Admin mutes regular user 333 for 2h
+        await self.router.handle_update({
+            "update_id": 52,
+            "message": {
+                "message_id": 602,
+                "chat": {"id": -1001, "type": "supergroup"},
+                "from": {"id": 111, "is_bot": False},
+                "text": "/mute 333 2h",
+            },
+        })
+        self.api.restrict_chat_member.assert_awaited_once()
+        # Admin kicks user 333 -> ban + unban
+        await self.router.handle_update({
+            "update_id": 53,
+            "message": {
+                "message_id": 603,
+                "chat": {"id": -1001, "type": "supergroup"},
+                "from": {"id": 111, "is_bot": False},
+                "text": "/kick 333",
+            },
+        })
+        self.api.ban_chat_member.assert_awaited_once()
+        self.api.unban_chat_member.assert_awaited_once()
+
+        # /warns & /resetwarns
+        await self.db.add_warn(-1001, 333, "anti_link")
+        await self.router.handle_update({
+            "update_id": 54,
+            "message": {
+                "message_id": 604,
+                "chat": {"id": -1001, "type": "supergroup"},
+                "from": {"id": 111, "is_bot": False},
+                "text": "/warns 333",
+            },
+        })
+        self.assertIn("1/3", self.api.sent[-1][1])
+        await self.router.handle_update({
+            "update_id": 55,
+            "message": {
+                "message_id": 605,
+                "chat": {"id": -1001, "type": "supergroup"},
+                "from": {"id": 111, "is_bot": False},
+                "text": "/resetwarns 333",
+            },
+        })
+        cnt, _ = await self.db.get_warns(-1001, 333)
+        self.assertEqual(cnt, 0)
+
+        # /reload forces cache refresh
+        await self.router.handle_update({
+            "update_id": 56,
+            "message": {
+                "message_id": 606,
+                "chat": {"id": -1001, "type": "supergroup"},
+                "from": {"id": 111, "is_bot": False},
+                "text": "/reload",
+            },
+        })
+        self.assertIn("Refreshed", self.api.sent[-1][1])
+
+        # /mute rejects bad duration or <30s (no silent permanent mute)
+        self.api.restrict_chat_member.reset_mock()
+        await self.router.handle_update({
+            "update_id": 57,
+            "message": {
+                "message_id": 607,
+                "chat": {"id": -1001, "type": "supergroup"},
+                "from": {"id": 111, "is_bot": False},
+                "text": "/mute 333 10s",
+            },
+        })
+        self.api.restrict_chat_member.assert_not_awaited()
+
+        # Minimal admin without can_restrict_members blocked from /ban
+        self.api.get_chat_member.return_value = {"status": "administrator", "can_delete_messages": True, "can_restrict_members": False}
+        self.api.ban_chat_member.reset_mock()
+        await self.router.handle_update({
+            "update_id": 58,
+            "message": {
+                "message_id": 608,
+                "chat": {"id": -1001, "type": "supergroup"},
+                "from": {"id": 111, "is_bot": False},
+                "text": "/ban 333",
+            },
+        })
+        self.api.ban_chat_member.assert_not_awaited()
+
+    async def test_small_caps_commands_and_group_staff_help_blocked(self):
+        # Regression test: small_caps must be imported (/wl list, /stafflist)
+        await self.router.handle_update({
+            "update_id": 60,
+            "message": {
+                "message_id": 700,
+                "chat": {"id": -1001, "type": "supergroup"},
+                "from": {"id": 111, "is_bot": False},
+                "text": "/wl list",
+            },
+        })
+        self.assertIn("empty", self.api.sent[-1][1].lower())
+
+        # Staff clicking help:staff in a public group must NOT expose Staff tab
+        await self.router.handle_update({
+            "update_id": 61,
+            "callback_query": {
+                "id": "cbs1",
+                "from": {"id": 999, "is_bot": False},
+                "data": "help:staff",
+                "message": {"message_id": 10, "chat": {"id": -1001, "type": "supergroup"}},
+            },
+        })
+        self.assertNotIn("Staff &amp; Maintenance", self.api.edited[-1][2])
+
+        # /biowl add @promo strips @ cleanly
+        norm = await self.db.add_filter_item(-1001, "bio_wl", "@PromoUser")
+        self.assertEqual(norm, "promouser")
+        self.assertTrue(await self.db.remove_filter_item(-1001, "bio_wl", "@PromoUser"))
 
 
 if __name__ == "__main__":

@@ -108,13 +108,28 @@ HELP_PAGES: Dict[str, Tuple[str, str]] = {
         (
             f"<h3>{pe('INFO')} Commands</h3>"
             f"<ul>"
-            f"<li><code>/settings</code> — cleaner panel</li>"
+            f"<li><code>/settings</code> (<code>/panel</code>) — cleaner panel</li>"
             f"<li><code>/modes</code> — switch cleaning mode</li>"
             f"<li><code>/guards</code> — link &amp; bio protection panel</li>"
             f"<li><code>/cleanbots [n]</code> — purge tracked bot messages</li>"
             f"<li><code>/timer &lt;sec&gt;</code> · <code>/cmdtimer &lt;sec&gt;</code></li>"
-            f"<li><code>/stats</code> · <code>/diag</code></li>"
+            f"<li><code>/stats</code> · <code>/diag</code> · <code>/reload</code></li>"
             f"</ul>"
+        ),
+    ),
+    "admin": (
+        "GC Admin",
+        (
+            f"<h3>{pe('SHIELD_CHECK')} Group Admin</h3>"
+            f"<ul>"
+            f"<li><code>/mute [dur]</code> — mute user (e.g. <code>10m</code>, <code>2h</code>, <code>1d</code>)</li>"
+            f"<li><code>/unmute</code> — restore send permissions</li>"
+            f"<li><code>/ban [reason]</code> · <code>/unban</code> · <code>/kick</code></li>"
+            f"<li><code>/warns</code> · <code>/resetwarns</code> — manage user warnings</li>"
+            f"<li><code>/del</code> — delete replied message instantly</li>"
+            f"<li><code>/reload</code> — refresh admin &amp; bot rights cache</li>"
+            f"</ul>"
+            f"<details><summary>Tip</summary><p>Reply to a user's message or pass their numeric <code>user_id</code>.</p></details>"
         ),
     ),
     "modes": (
@@ -190,11 +205,30 @@ HELP_PAGES: Dict[str, Tuple[str, str]] = {
 }
 
 
+def group_help_redirect_card(bot_username: str) -> Tuple[str, dict]:
+    """Compact group /help prompt that opens the full interactive guide in DM."""
+    dm_url = f"https://t.me/{bot_username}?start=help" if bot_username else ""
+    btns = []
+    fb_row = []
+    if dm_url:
+        btns.append(rich_btn("Open Help in DM", url=dm_url, icon="SEND_PAPERPLANE", style="success"))
+        fb_row.append(button("Open Help in DM", url=dm_url, icon="SEND_PAPERPLANE", style="success"))
+    btns.append(rich_btn("Settings", callback_data="set:open", icon="SETTINGS", style="primary"))
+    btns.append(rich_btn("Guards", callback_data="guard:open", icon="SHIELD", style="primary"))
+    fb_row.append(button("Settings", callback_data="set:open", icon="SETTINGS", style="primary"))
+    fb_row.append(button("Guards", callback_data="guard:open", icon="SHIELD", style="primary"))
+    rich = (
+        f"<p>{pe('HELP_SUPPORT')} Full help &amp; setup are in DM to keep chat clean.</p>"
+        f"<p>{' '.join(btns)}</p>"
+    )
+    return rich, {"inline_keyboard": [fb_row]}
+
+
 def help_card(page: str, maint: MaintenanceState, *, is_staff: bool = False) -> Tuple[str, dict]:
     if page not in HELP_PAGES or (page == "staff" and not is_staff):
         page = "overview"
     _, body = HELP_PAGES[page]
-    tabs = ["overview", "modes", "guards", "b2b"] + (["staff"] if is_staff else [])
+    tabs = ["overview", "admin", "modes", "guards", "b2b"] + (["staff"] if is_staff else [])
     r_btns = [
         rich_btn(HELP_PAGES[k][0], callback_data=f"help:{k}", style="primary" if k == page else None)
         for k in tabs

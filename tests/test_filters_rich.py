@@ -49,6 +49,21 @@ class FiltersTest(unittest.TestCase):
         self.assertIsNone(scan_bio("Music lover | Delhi"))
         self.assertIsNone(scan_bio("Check https://github.com/sudeep", allowed_domains=["github.com"]))
 
+    def test_uppercase_scheme_invites_filenames_and_redos_safety(self):
+        import time
+        # Uppercase scheme handled properly
+        self.assertEqual(scan_message_links({"text": "HTTPS://BIT.LY/abc"}).kind, "shortener")
+        self.assertIsNone(scan_message_links({"text": "HTTPS://YOUTUBE.COM/watch?v=1"}, allowed_domains=["youtube.com"]))
+        # tg://join?invite= and invite priority over allowlisted t.me
+        self.assertEqual(scan_message_links({"text": "tg://join?invite=abc123"}).kind, "invite")
+        self.assertEqual(scan_message_links({"text": "https://t.me/+secret"}, allowed_domains=["t.me"]).kind, "invite")
+        # Common words/filenames do NOT false-positive
+        self.assertIsNone(scan_message_links({"text": "edit index.pro and main.app or go.live"}))
+        # Adversarial ReDoS payloads complete in milliseconds
+        t0 = time.monotonic()
+        scan_message_links({"text": " " * 50000 + "a." * 15000})
+        self.assertLess(time.monotonic() - t0, 0.25)
+
 
 class RichMessageAndBioRouterTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):

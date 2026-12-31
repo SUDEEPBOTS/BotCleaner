@@ -254,7 +254,7 @@ def rich_to_plain_html(rich_html: str) -> str:
     import re
 
     out = re.sub(r"<tg-button\b[^>]*>.*?</tg-button>", "", rich_html, flags=re.DOTALL | re.IGNORECASE)
-    out = re.sub(r"<details(?:\s+open)?>\s*<summary>(.*?)</summary>(.*?)</details>", r"<blockquote expandable><b>\1</b>\n\2</blockquote>", out, flags=re.DOTALL | re.IGNORECASE)
+    out = re.sub(r"<details(?:\s+[^>]*)?>\s*<summary[^>]*>(.*?)</summary>(.*?)</details>", r"<blockquote expandable><b>\1</b>\n\2</blockquote>", out, flags=re.DOTALL | re.IGNORECASE)
     out = re.sub(r"<h[1-6][^>]*>(.*?)</h[1-6]>", r"<b>\1</b>\n", out, flags=re.DOTALL | re.IGNORECASE)
     out = re.sub(r"<hr\s*/?>", "\n", out, flags=re.IGNORECASE)
     out = re.sub(r"<p[^>]*>\s*</p>", "", out, flags=re.IGNORECASE)
@@ -262,7 +262,7 @@ def rich_to_plain_html(rich_html: str) -> str:
     out = re.sub(r"<p[^>]*>", "", out, flags=re.IGNORECASE)
     out = re.sub(r"<li>\s*", "▸ ", out, flags=re.IGNORECASE)
     out = re.sub(r"</li>", "\n", out, flags=re.IGNORECASE)
-    out = re.sub(r"</?(?:ul|ol|aside|table|thead|tbody|tr|th|td|summary)[^>]*>", "", out, flags=re.IGNORECASE)
+    out = re.sub(r"</?(?:ul|ol|aside|table|thead|tbody|tr|th|td|summary|details|cite|mark|tg-time|tg-button|tg-button-row)[^>]*>", "", out, flags=re.IGNORECASE)
     out = re.sub(r"<br\s*/?>", "\n", out, flags=re.IGNORECASE)
     out = re.sub(r"\n{3,}", "\n\n", out)
     return out.strip()

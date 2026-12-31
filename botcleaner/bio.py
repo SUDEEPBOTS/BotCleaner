@@ -1,13 +1,8 @@
-"""Optional Kurigram (MTProto) + Bot API user-bio fetcher with TTL cache.
-
-Why dual-backend:
-- Telegram Bot API `getChat(user_id)` only returns personal `bio` in limited cases.
-- Optional Kurigram (MTProto) reads `users.GetFullUser` -> full `bio` for any group member
-  when `API_ID` and `API_HASH` are configured in `.env`.
-"""
+"""Optional Kurigram (MTProto) + Bot API user-bio fetcher with TTL cache & coalescing."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import Dict, Optional, Tuple
@@ -27,6 +22,7 @@ class BioFetcher:
         api_hash: str = "",
         bot_token: str = "",
         cache_ttl: int = 1800,
+        lookup_timeout: float = 4.0,
     ) -> None:
         self.api = api
         self.backend_pref = backend if backend in {"auto", "kurigram", "botapi", "off"} else "auto"
@@ -34,7 +30,9 @@ class BioFetcher:
         self.api_hash = api_hash
         self.bot_token = bot_token
         self.cache_ttl = max(60, cache_ttl)
+        self.lookup_timeout = max(1.0, lookup_timeout)
         self._cache: Dict[int, Tuple[float, str]] = {}
+        self._inflight: Dict[int, asyncio.Task[Optional[str]]] = {}
         self._kuri_client: Optional[object] = None
         self._active_backend: str = "off"
 
@@ -49,6 +47,7 @@ class BioFetcher:
 
         wants_kuri = self.backend_pref in {"auto", "kurigram"} and bool(self.api_id and self.api_hash and self.bot_token)
         if wants_kuri:
+            client = None
             try:
                 from pyrogram import Client  # Kurigram is a drop-in Pyrogram fork
 
@@ -68,13 +67,21 @@ class BioFetcher:
             except ImportError:
                 logger.info("Kurigram not installed; falling back to Bot API bio lookup")
             except Exception as exc:
-                logger.warning("Kurigram MTProto bio client failed to start (%s); falling back to Bot API", exc)
+                if client is not None:
+                    try:
+                        await client.stop()
+                    except Exception:
+                        pass
+                logger.warning("Kurigram MTProto bio client failed (%s); falling back to Bot API", type(exc).__name__)
 
         self._active_backend = "botapi" if self.backend_pref != "kurigram" else "off"
         logger.info("BioFetcher active via %s", self._active_backend)
         return self._active_backend
 
     async def stop(self) -> None:
+        for task in list(self._inflight.values()):
+            task.cancel()
+        self._inflight.clear()
         if self._kuri_client is not None:
             try:
                 await self._kuri_client.stop()  # type: ignore[attr-defined]
@@ -94,29 +101,28 @@ class BioFetcher:
                 for uid in list(self._cache.keys())[:1024]:
                     self._cache.pop(uid, None)
 
-    async def get_bio(self, user_id: int) -> Optional[str]:
-        if not user_id or self._active_backend == "off":
-            return None
+    async def _fetch_uncached(self, user_id: int) -> Optional[str]:
         now = time.monotonic()
-        cached = self._cache.get(user_id)
-        if cached and now - cached[0] < self.cache_ttl:
-            return cached[1]
-
         bio = ""
         if self._kuri_client is not None:
             try:
-                chat = await self._kuri_client.get_chat(user_id)  # type: ignore[attr-defined]
+                chat = await asyncio.wait_for(
+                    self._kuri_client.get_chat(user_id),  # type: ignore[attr-defined]
+                    timeout=self.lookup_timeout,
+                )
                 bio = str(getattr(chat, "bio", "") or "")
             except Exception as exc:
-                logger.debug("Kurigram get_chat(%s) failed: %s", user_id, exc)
-                return cached[1] if cached else None
+                logger.debug("Kurigram get_chat(%s) failed: %s", user_id, type(exc).__name__)
+                # Negative cache briefly to prevent repeated hammering on failing peers
+                self._cache[user_id] = (now - max(0, self.cache_ttl - 300), "")
+                self._evict_if_needed(now)
+                return None
         else:
             try:
-                chat = await self.api.get_chat(user_id)
+                chat = await asyncio.wait_for(self.api.get_chat(user_id), timeout=self.lookup_timeout)
                 bio = str((chat or {}).get("bio") or "")
-            except TelegramAPIError as exc:
-                logger.debug("Bot API getChat(%s) failed: %s", user_id, exc.description)
-                # Cache empty briefly to prevent repeated failing calls on unresolvable users
+            except (TelegramAPIError, asyncio.TimeoutError) as exc:
+                logger.debug("Bot API getChat(%s) failed: %s", user_id, type(exc).__name__)
                 self._cache[user_id] = (now - max(0, self.cache_ttl - 300), "")
                 self._evict_if_needed(now)
                 return None
@@ -124,3 +130,21 @@ class BioFetcher:
         self._cache[user_id] = (now, bio)
         self._evict_if_needed(now)
         return bio
+
+    async def get_bio(self, user_id: int) -> Optional[str]:
+        if not user_id or self._active_backend == "off":
+            return None
+        now = time.monotonic()
+        cached = self._cache.get(user_id)
+        if cached and now - cached[0] < self.cache_ttl:
+            return cached[1]
+        # Coalesce concurrent lookups for the same user across chats
+        task = self._inflight.get(user_id)
+        if task is None:
+            task = asyncio.create_task(self._fetch_uncached(user_id))
+            self._inflight[user_id] = task
+        try:
+            return await asyncio.shield(task)
+        finally:
+            if task.done():
+                self._inflight.pop(user_id, None)

@@ -981,26 +981,32 @@ class Database:
 
     # --- Filter Lists (link_wl, bio_wl, bio_kw) ---
 
+    @staticmethod
+    def _normalize_filter_val(kind: str, value: str) -> str:
+        val = value.strip().lower()
+        if kind == "link_wl":
+            val = val.removeprefix("https://").removeprefix("http://").removeprefix("www.")
+            val = val.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].split(":", 1)[0].lstrip(".")
+        elif kind == "bio_wl":
+            val = val.lstrip("@")
+        return val[:120]
+
     async def add_filter_item(self, chat_id: int, kind: str, value: str, added_by: int = 0) -> str:
         if kind not in {"link_wl", "bio_wl", "bio_kw"}:
             raise ValueError("Invalid filter kind")
-        val = value.strip().lower()
-        if kind == "link_wl":
-            val = val.removeprefix("https://").removeprefix("http://").removeprefix("www.").split("/", 1)[0].lstrip(".")
+        val = self._normalize_filter_val(kind, value)
         if not val:
             raise ValueError("Empty value")
         async with self._lock:
             self._conn.execute(
                 "INSERT OR REPLACE INTO filter_lists (chat_id, kind, value, added_by, added_at) VALUES (?, ?, ?, ?, ?)",
-                (chat_id, kind, val[:120], added_by, int(time.time())),
+                (chat_id, kind, val, added_by, int(time.time())),
             )
             self._conn.commit()
-        return val[:120]
+        return val
 
     async def remove_filter_item(self, chat_id: int, kind: str, value: str) -> bool:
-        val = value.strip().lower()
-        if kind == "link_wl":
-            val = val.removeprefix("https://").removeprefix("http://").removeprefix("www.").split("/", 1)[0].lstrip(".")
+        val = self._normalize_filter_val(kind, value)
         async with self._lock:
             cur = self._conn.execute(
                 "DELETE FROM filter_lists WHERE chat_id = ? AND kind = ? AND value = ?",
@@ -1039,6 +1045,16 @@ class Database:
             ).fetchone()
             self._conn.commit()
             return int(row["count"]) if row else 1
+
+    async def get_warns(self, chat_id: int, user_id: int) -> Tuple[int, str]:
+        async with self._lock:
+            row = self._conn.execute(
+                "SELECT count, last_reason FROM user_warns WHERE chat_id = ? AND user_id = ?",
+                (chat_id, user_id),
+            ).fetchone()
+            if not row:
+                return 0, ""
+            return int(row["count"]), str(row["last_reason"] or "")
 
     async def reset_warns(self, chat_id: int, user_id: int) -> None:
         async with self._lock:
