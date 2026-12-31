@@ -331,6 +331,7 @@ class TelegramAPI:
                     "html": rich_html,
                     "skip_entity_detection": skip_entity_detection,
                 },
+                "reply_markup": fallback_reply_markup,
                 "disable_notification": disable_notification,
                 "message_thread_id": message_thread_id,
             }
@@ -369,6 +370,7 @@ class TelegramAPI:
                     "html": rich_html,
                     "skip_entity_detection": skip_entity_detection,
                 },
+                "reply_markup": fallback_reply_markup,
             }
             try:
                 return await self._call_with_emoji_fallback("editMessageText", params)

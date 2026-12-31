@@ -5,8 +5,8 @@ from typing import Dict, List, Tuple
 
 from config import Config
 from ..core.db import ChatSettings, MaintenanceState
-from .emoji import button, esc, pe, rich_btn
 from ..core.modes import MODE_KEYS, MODE_META, is_in_night_window
+from .emoji import button, esc, pe
 from .permissions import BotRights
 
 
@@ -44,9 +44,7 @@ def _notice_html(maint: MaintenanceState) -> str:
     blocks: List[str] = []
     if maint.enabled:
         eta = f" — ETA: <code>{esc(maint.eta)}</code>" if maint.eta else ""
-        blocks.append(
-            f"<aside>{pe('WARNING')} <b>Maintenance</b>{eta}<br/>{esc(maint.reason)}</aside>"
-        )
+        blocks.append(f"<aside>{pe('WARNING')} <b>Maintenance</b>{eta}<br/>{esc(maint.reason)}</aside>")
     if maint.notice:
         blocks.append(f"<aside>{pe('MEGAPHONE')} {esc(maint.notice)}</aside>")
     return "".join(blocks)
@@ -58,41 +56,35 @@ def _flag(v: bool) -> str:
 
 def start_card(bot_username: str, config: Config, maint: MaintenanceState, *, is_group: bool = False) -> Tuple[str, dict]:
     add_url = f"https://t.me/{bot_username}?startgroup=true&admin=delete_messages+restrict_members"
-    inline_btns: List[str] = []
-    fb_rows: List[List[dict]] = []
-
+    rows: List[List[dict]] = []
     if not is_group and bot_username:
-        inline_btns.append(rich_btn("Add to Group", url=add_url, icon="PLUS", style="success"))
-        fb_rows.append([button("Add to Group", url=add_url, icon="PLUS", style="success")])
-
-    inline_btns.append(rich_btn("Help", callback_data="help:overview", icon="HELP_SUPPORT", style="primary"))
-    inline_btns.append(rich_btn("Modes", callback_data="modes:open" if is_group else "help:modes", icon="SLIDERS", style="primary"))
-    fb_rows.append([
+        rows.append([button("Add to Group", url=add_url, icon="PLUS", style="success")])
+    rows.append([
         button("Help", callback_data="help:overview", icon="HELP_SUPPORT", style="primary"),
         button("Modes", callback_data="modes:open" if is_group else "help:modes", icon="SLIDERS", style="primary"),
     ])
     if is_group:
-        inline_btns.append(rich_btn("Settings", callback_data="set:open", icon="SETTINGS"))
-        fb_rows.append([button("Settings", callback_data="set:open", icon="SETTINGS"), button("Guards", callback_data="guard:open", icon="SHIELD")])
+        rows.append([
+            button("Settings", callback_data="set:open", icon="SETTINGS"),
+            button("Link & Bio", callback_data="guard:open", icon="SHIELD"),
+        ])
     if config.support_url:
-        inline_btns.append(rich_btn("Support", url=config.support_url, icon="CHAT_BUBBLE"))
-        fb_rows.append([button("Support", url=config.support_url, icon="CHAT_BUBBLE")])
+        rows.append([button("Support", url=config.support_url, icon="CHAT_BUBBLE")])
 
     rich = (
         f"<h3>{pe('SHIELD_CHECK')} Group Cleaner</h3>"
         f"<p>Auto-cleans other bots' messages, spam links, invite links, and bio-link promos "
         f"using Telegram's Bot-to-Bot update.</p>"
         f"{_notice_html(maint)}"
-        f"<details><summary>{pe('LIST')} Quick Reference</summary>"
+        f"<details><summary>{pe('LIST')} Overview</summary>"
         f"<ul>"
         f"<li><b>12 modes</b> — standard, instant, strict, night, anti-raid, dry-run</li>"
         f"<li><b>Link guard</b> — URLs, hidden text links, button URLs, invites, shorteners</li>"
         f"<li><b>Bio guard</b> — checks user bios via Kurigram MTProto or Bot API</li>"
         f"<li><b>Bot-to-Bot</b> — enable in @BotFather + set admin delete rights</li>"
         f"</ul></details>"
-        f"<p>{' '.join(inline_btns)}</p>"
     )
-    return rich, {"inline_keyboard": fb_rows}
+    return rich, {"inline_keyboard": rows}
 
 
 HELP_PAGES: Dict[str, Tuple[str, str]] = {
@@ -186,7 +178,7 @@ HELP_PAGES: Dict[str, Tuple[str, str]] = {
         (
             f"<h3>{pe('CROWN')} Staff &amp; Maintenance</h3>"
             f"<details open><summary>DM Commands</summary><ul>"
-            f"<li><code>/staff</code> · <code>/gstats</code> · <code>/audit [n]</code> · <code>/chatinfo &lt;id&gt;</code></li>"
+            f"<li><code>/staff</code> · <code>/gstats</code> · <code>/audit [n]</code> · <code>/chatinfo &lt;id&gt;</code> · <code>/plugins</code></li>"
             f"<li><code>/maintenance on [reason] | off | eta &lt;t&gt; | pause_engine on|off</code></li>"
             f"<li><code>/notice &lt;text|off&gt;</code> · <code>/announce &lt;id&gt; &lt;text&gt;</code></li>"
             f"<li><code>/broadcast [all|groups|private|active7d|stop]</code></li>"
@@ -199,22 +191,16 @@ HELP_PAGES: Dict[str, Tuple[str, str]] = {
 
 
 def group_help_redirect_card(bot_username: str) -> Tuple[str, dict]:
-
     dm_url = f"https://t.me/{bot_username}?start=help" if bot_username else ""
-    btns = []
-    fb_row = []
+    rows: List[List[dict]] = []
     if dm_url:
-        btns.append(rich_btn("Open Help in DM", url=dm_url, icon="SEND_PAPERPLANE", style="success"))
-        fb_row.append(button("Open Help in DM", url=dm_url, icon="SEND_PAPERPLANE", style="success"))
-    btns.append(rich_btn("Settings", callback_data="set:open", icon="SETTINGS", style="primary"))
-    btns.append(rich_btn("Guards", callback_data="guard:open", icon="SHIELD", style="primary"))
-    fb_row.append(button("Settings", callback_data="set:open", icon="SETTINGS", style="primary"))
-    fb_row.append(button("Guards", callback_data="guard:open", icon="SHIELD", style="primary"))
-    rich = (
-        f"<p>{pe('HELP_SUPPORT')} Full help &amp; setup are in DM to keep chat clean.</p>"
-        f"<p>{' '.join(btns)}</p>"
-    )
-    return rich, {"inline_keyboard": [fb_row]}
+        rows.append([button("Open Help in DM", url=dm_url, icon="SEND_PAPERPLANE", style="success")])
+    rows.append([
+        button("Settings", callback_data="set:open", icon="SETTINGS", style="primary"),
+        button("Link & Bio", callback_data="guard:open", icon="SHIELD", style="primary"),
+    ])
+    rich = f"<p>{pe('HELP_SUPPORT')} Full help &amp; setup are in DM to keep chat clean.</p>"
+    return rich, {"inline_keyboard": rows}
 
 
 def help_card(page: str, maint: MaintenanceState, *, is_staff: bool = False) -> Tuple[str, dict]:
@@ -222,17 +208,10 @@ def help_card(page: str, maint: MaintenanceState, *, is_staff: bool = False) -> 
         page = "overview"
     _, body = HELP_PAGES[page]
     tabs = ["overview", "admin", "modes", "guards", "b2b"] + (["staff"] if is_staff else [])
-    r_btns = [
-        rich_btn(HELP_PAGES[k][0], callback_data=f"help:{k}", style="primary" if k == page else None)
-        for k in tabs
-    ]
-    r_btns.append(rich_btn("Close", callback_data="ui:close", icon="CLOSE", style="danger"))
-    rich = f"{body}{_notice_html(maint)}<p>{' '.join(r_btns)}</p>"
-
     row1 = [button(HELP_PAGES[k][0], callback_data=f"help:{k}", style="primary" if k == page else None) for k in tabs[:3]]
     row2 = [button(HELP_PAGES[k][0], callback_data=f"help:{k}", style="primary" if k == page else None) for k in tabs[3:]]
-    fb_rows = [row1] + ([row2] if row2 else []) + [[button("Close", callback_data="ui:close", icon="CLOSE", style="danger")]]
-    return rich, {"inline_keyboard": fb_rows}
+    rows = [row1] + ([row2] if row2 else []) + [[button("Close", callback_data="ui:close", icon="CLOSE", style="danger")]]
+    return f"{body}{_notice_html(maint)}", {"inline_keyboard": rows}
 
 
 def settings_card(
@@ -252,23 +231,10 @@ def settings_card(
     raid_txt = f"Active ({s.raid_until - int(time.time())}s)" if s.raid_until > int(time.time()) else ("On" if s.raid_enabled else "Off")
     perm = f"{pe('CHECK_CIRCLE')} Ready" if rights.can_delete_messages else f"{pe('WARNING')} No delete right"
 
-    bots_lbl = f"Bots: {'On' if s.clean_bots else 'Off'}"
-    cmds_lbl = f"Cmds: {'On' if s.clean_commands else 'Off'}"
-    inl_lbl = f"Inline: {'On' if s.clean_inline else 'Off'}"
     rich = (
         f"<h3>{pe('SETTINGS')} Cleaner Settings</h3>"
         f"<p>Mode: {pe(icon)} <b>{esc(label)}</b> · Rights: {perm}<br/>"
         f"<i>{esc(desc)}</i></p>"
-        f"<p>"
-        f"{rich_btn(f'Mode: {label}', callback_data='modes:open', icon='SLIDERS', style='primary')} "
-        f"{rich_btn('Link & Bio', callback_data='guard:open', icon='SHIELD', style='primary')} "
-        f"{rich_btn('Purge', callback_data='act:purge50', icon='TRASH', style='danger')}"
-        f"</p>"
-        f"<p>"
-        f"{rich_btn(bots_lbl, callback_data='tog:clean_bots', icon='BOT', style='success' if s.clean_bots else 'danger')} "
-        f"{rich_btn(cmds_lbl, callback_data='tog:clean_commands', icon='TERMINAL', style='success' if s.clean_commands else 'danger')} "
-        f"{rich_btn(inl_lbl, callback_data='tog:clean_inline', icon='SEARCH', style='success' if s.clean_inline else 'danger')}"
-        f"</p>"
         f"<details><summary>{pe('SLIDERS')} Timers &amp; Exemptions</summary>"
         f"<ul>"
         f"<li>Bot delay: <code>{s.bot_delay}s</code> · Cmd delay: <code>{s.cmd_delay}s</code></li>"
@@ -278,49 +244,43 @@ def settings_card(
         f"<li>Anti-raid: {raid_txt} (<code>{s.raid_threshold}/{s.raid_window}s</code>)</li>"
         f"<li>Lists: WL <code>{wl_count}</code> · BL <code>{bl_count}</code> · CmdWL <code>{cmd_wl_count}</code></li>"
         f"<li>Log chat: <code>{s.log_chat_id or 'none'}</code> · Bio: <code>{esc(bio_backend)}</code></li>"
-        f"</ul>"
-        f"<p>"
-        f"{rich_btn(f'KeepPin', callback_data='tog:keep_pinned', style='success' if s.keep_pinned else 'danger')} "
-        f"{rich_btn(f'AdmReply', callback_data='tog:keep_reply_to_admin', style='success' if s.keep_reply_to_admin else 'danger')} "
-        f"{rich_btn(f'MediaOnly', callback_data='tog:clean_media_only', style='success' if s.clean_media_only else 'danger')} "
-        f"{rich_btn(f'Raid', callback_data='tog:raid_enabled', style='success' if s.raid_enabled else 'danger')}"
-        f"</p>"
-        f"<p>"
-        f"{rich_btn(f'Bot {s.bot_delay}s', callback_data='cyc:bot_delay', icon='TIMER')} "
-        f"{rich_btn(f'Cmd {s.cmd_delay}s', callback_data='cyc:cmd_delay', icon='CLOCK')} "
-        f"{rich_btn(f'Edits', callback_data='tog:clean_edited_bots', style='success' if s.clean_edited_bots else None)}"
-        f"</p>"
-        f"</details>"
-        f"<p>"
-        f"{rich_btn('Stats', callback_data='stats:open', icon='STATS')} "
-        f"{rich_btn('Diag', callback_data='diag:open', icon='PING')} "
-        f"{rich_btn('Close', callback_data='ui:close', icon='CLOSE', style='danger')}"
-        f"</p>"
+        f"</ul></details>"
     )
-    fb_rows = [
+    rows = [
         [
             button(f"Mode: {label}", callback_data="modes:open", icon="SLIDERS", style="primary"),
-            button("Link & Bio", callback_data="guard:open", icon="SHIELD", style="primary"),
+            button("Link & Bio", callback_data="guard:open", icon="LINK", style="primary"),
         ],
         [
-            button(f"Bots: {'On' if s.clean_bots else 'Off'}", callback_data="tog:clean_bots", style="success" if s.clean_bots else "danger"),
-            button(f"Cmds: {'On' if s.clean_commands else 'Off'}", callback_data="tog:clean_commands", style="success" if s.clean_commands else "danger"),
+            button(f"Bots: {'On' if s.clean_bots else 'Off'}", callback_data="tog:clean_bots", icon="BOT", style="success" if s.clean_bots else "danger"),
+            button(f"Cmds: {'On' if s.clean_commands else 'Off'}", callback_data="tog:clean_commands", icon="TERMINAL", style="success" if s.clean_commands else "danger"),
         ],
         [
-            button(f"Inline: {'On' if s.clean_inline else 'Off'}", callback_data="tog:clean_inline", style="success" if s.clean_inline else "danger"),
-            button(f"KeepPin: {'On' if s.keep_pinned else 'Off'}", callback_data="tog:keep_pinned", style="success" if s.keep_pinned else "danger"),
+            button(f"Inline: {'On' if s.clean_inline else 'Off'}", callback_data="tog:clean_inline", icon="SEARCH", style="success" if s.clean_inline else "danger"),
+            button(f"MediaOnly: {'On' if s.clean_media_only else 'Off'}", callback_data="tog:clean_media_only", icon="IMAGE", style="success" if s.clean_media_only else "danger"),
         ],
         [
-            button(f"BotDelay: {s.bot_delay}s", callback_data="cyc:bot_delay", icon="TIMER"),
-            button(f"CmdDelay: {s.cmd_delay}s", callback_data="cyc:cmd_delay", icon="CLOCK"),
+            button(f"KeepPin: {'On' if s.keep_pinned else 'Off'}", callback_data="tog:keep_pinned", icon="PIN", style="success" if s.keep_pinned else "danger"),
+            button(f"AdmReply: {'On' if s.keep_reply_to_admin else 'Off'}", callback_data="tog:keep_reply_to_admin", style="success" if s.keep_reply_to_admin else "danger"),
         ],
         [
-            button("Purge", callback_data="act:purge50", icon="TRASH", style="danger"),
+            button(f"Bot Delay: {s.bot_delay}s", callback_data="cyc:bot_delay", icon="TIMER"),
+            button(f"Cmd Delay: {s.cmd_delay}s", callback_data="cyc:cmd_delay", icon="CLOCK"),
+        ],
+        [
+            button(f"Raid: {'On' if s.raid_enabled else 'Off'}", callback_data="tog:raid_enabled", icon="WARNING", style="success" if s.raid_enabled else "danger"),
+            button(f"Edits: {'On' if s.clean_edited_bots else 'Off'}", callback_data="tog:clean_edited_bots", style="success" if s.clean_edited_bots else None),
+        ],
+        [
+            button("Purge Tracked", callback_data="act:purge50", icon="TRASH", style="danger"),
             button("Stats", callback_data="stats:open", icon="STATS"),
+        ],
+        [
+            button("Diagnostics", callback_data="diag:open", icon="PING"),
             button("Close", callback_data="ui:close", icon="CLOSE", style="danger"),
         ],
     ]
-    return rich, {"inline_keyboard": fb_rows}
+    return rich, {"inline_keyboard": rows}
 
 
 def guards_card(
@@ -330,99 +290,70 @@ def guards_card(
     bio_kw_count: int,
     bio_backend: str,
 ) -> Tuple[str, dict]:
-    links_lbl = f"Links: {'On' if s.anti_link else 'Off'}"
-    bio_lbl = f"Bio: {'On' if s.anti_bio_link else 'Off'}"
     rich = (
         f"<h3>{pe('SHIELD')} Link &amp; Bio Guards</h3>"
         f"<p><b>Link Guard:</b> {_flag(s.anti_link)} · Action: <code>{esc(s.link_action)}</code><br/>"
         f"<b>Bio Guard:</b> {_flag(s.anti_bio_link)} · Action: <code>{esc(s.bio_action)}</code> (<code>{esc(bio_backend)}</code>)</p>"
-        f"<p>"
-        f"{rich_btn(links_lbl, callback_data='tog:anti_link', icon='LINK', style='success' if s.anti_link else 'danger')} "
-        f"{rich_btn(f'LinkAct: {s.link_action}', callback_data='cyc:link_action', style='primary')} "
-        f"{rich_btn(bio_lbl, callback_data='tog:anti_bio_link', icon='USER', style='success' if s.anti_bio_link else 'danger')} "
-        f"{rich_btn(f'BioAct: {s.bio_action}', callback_data='cyc:bio_action', style='primary')}"
-        f"</p>"
-        f"<details><summary>{pe('SLIDERS')} Filter Rules</summary>"
+        f"<details><summary>{pe('SLIDERS')} Filter Details</summary>"
         f"<ul>"
         f"<li>Block bot spam links: {_flag(s.link_bots_always)}</li>"
-        f"<li>Block invite links: {_flag(s.link_block_invites)} · Shorteners: {_flag(s.link_block_shorteners)}</li>"
-        f"<li>Block @mentions in text: {_flag(s.link_block_mentions)} · in bio: {_flag(s.bio_block_mentions)}</li>"
-        f"<li>Exempt admins from bio guard: {_flag(s.bio_exempt_admins)}</li>"
-        f"<li>Warn limit: <code>{s.warn_limit}</code> · Whitelists: domain <code>{link_wl_count}</code>, bio user <code>{bio_wl_count}</code>, bio words <code>{bio_kw_count}</code></li>"
-        f"</ul>"
-        f"<p>"
-        f"{rich_btn('BotLinks', callback_data='tog:link_bots_always', style='success' if s.link_bots_always else 'danger')} "
-        f"{rich_btn('Invites', callback_data='tog:link_block_invites', style='success' if s.link_block_invites else 'danger')} "
-        f"{rich_btn('Shorteners', callback_data='tog:link_block_shorteners', style='success' if s.link_block_shorteners else 'danger')} "
-        f"{rich_btn('@Mentions', callback_data='tog:link_block_mentions', style='success' if s.link_block_mentions else None)}"
-        f"</p>"
-        f"<p>"
-        f"{rich_btn('BioInvites', callback_data='tog:bio_check_invites', style='success' if s.bio_check_invites else None)} "
-        f"{rich_btn('Bio@', callback_data='tog:bio_block_mentions', style='success' if s.bio_block_mentions else None)} "
-        f"{rich_btn('BioAdmExempt', callback_data='tog:bio_exempt_admins', style='success' if s.bio_exempt_admins else 'danger')}"
-        f"</p>"
-        f"</details>"
-        f"<p>"
-        f"{rich_btn('Back', callback_data='set:open', icon='BACK_ARROW', style='primary')} "
-        f"{rich_btn('Close', callback_data='ui:close', icon='CLOSE', style='danger')}"
-        f"</p>"
+        f"<li>Invites: {_flag(s.link_block_invites)} · Shorteners: {_flag(s.link_block_shorteners)}</li>"
+        f"<li>@Mentions text: {_flag(s.link_block_mentions)} · bio: {_flag(s.bio_block_mentions)}</li>"
+        f"<li>Admin bio exempt: {_flag(s.bio_exempt_admins)} · Warn limit: <code>{s.warn_limit}</code></li>"
+        f"<li>Lists: domain <code>{link_wl_count}</code> · bio user <code>{bio_wl_count}</code> · bio kw <code>{bio_kw_count}</code></li>"
+        f"</ul></details>"
     )
-    fb_rows = [
+    rows = [
         [
             button(f"Links: {'On' if s.anti_link else 'Off'}", callback_data="tog:anti_link", icon="LINK", style="success" if s.anti_link else "danger"),
-            button(f"Action: {s.link_action}", callback_data="cyc:link_action", style="primary"),
+            button(f"Link Act: {s.link_action}", callback_data="cyc:link_action", style="primary"),
         ],
         [
             button(f"Bio: {'On' if s.anti_bio_link else 'Off'}", callback_data="tog:anti_bio_link", icon="USER", style="success" if s.anti_bio_link else "danger"),
-            button(f"Action: {s.bio_action}", callback_data="cyc:bio_action", style="primary"),
+            button(f"Bio Act: {s.bio_action}", callback_data="cyc:bio_action", style="primary"),
         ],
         [
-            button(f"Invites: {'On' if s.link_block_invites else 'Off'}", callback_data="tog:link_block_invites", style="success" if s.link_block_invites else None),
-            button(f"Shorteners: {'On' if s.link_block_shorteners else 'Off'}", callback_data="tog:link_block_shorteners", style="success" if s.link_block_shorteners else None),
+            button(f"BotLinks: {'On' if s.link_bots_always else 'Off'}", callback_data="tog:link_bots_always", icon="BOT", style="success" if s.link_bots_always else "danger"),
+            button(f"Invites: {'On' if s.link_block_invites else 'Off'}", callback_data="tog:link_block_invites", style="success" if s.link_block_invites else "danger"),
+        ],
+        [
+            button(f"Shorteners: {'On' if s.link_block_shorteners else 'Off'}", callback_data="tog:link_block_shorteners", style="success" if s.link_block_shorteners else "danger"),
+            button(f"@Mentions: {'On' if s.link_block_mentions else 'Off'}", callback_data="tog:link_block_mentions", style="success" if s.link_block_mentions else None),
+        ],
+        [
+            button(f"BioInvites: {'On' if s.bio_check_invites else 'Off'}", callback_data="tog:bio_check_invites", style="success" if s.bio_check_invites else None),
+            button(f"BioAdmExempt: {'On' if s.bio_exempt_admins else 'Off'}", callback_data="tog:bio_exempt_admins", style="success" if s.bio_exempt_admins else "danger"),
         ],
         [
             button("Back", callback_data="set:open", icon="BACK_ARROW", style="primary"),
             button("Close", callback_data="ui:close", icon="CLOSE", style="danger"),
         ],
     ]
-    return rich, {"inline_keyboard": fb_rows}
+    return rich, {"inline_keyboard": rows}
 
 
 def modes_card(current_mode: str) -> Tuple[str, dict]:
     cur_label, cur_icon, cur_desc = MODE_META.get(current_mode, MODE_META["standard"])
-    r_btns: List[str] = []
-    fb_rows: List[List[dict]] = []
+    rows: List[List[dict]] = []
     pair: List[dict] = []
     for key in MODE_KEYS:
         lbl, icon, _ = MODE_META[key]
         active = key == current_mode
-        r_btns.append(
-            rich_btn(
-                lbl,
-                callback_data=f"mode:{key}",
-                icon=icon if active else None,
-                style="success" if active else None,
-            )
-        )
-        pair.append(button(lbl, callback_data=f"mode:{key}", icon=icon if active else None, style="success" if active else None))
+        pair.append(button(lbl, callback_data=f"mode:{key}", icon="CHECK_CIRCLE" if active else icon, style="success" if active else None))
         if len(pair) == 2:
-            fb_rows.append(pair)
+            rows.append(pair)
             pair = []
     if pair:
-        fb_rows.append(pair)
-    fb_rows.append([button("Back", callback_data="set:open", icon="BACK_ARROW", style="primary"), button("Close", callback_data="ui:close", icon="CLOSE", style="danger")])
-
-    rows_html = []
-    for i in range(0, len(r_btns), 3):
-        rows_html.append(f"<p>{' '.join(r_btns[i:i+3])}</p>")
+        rows.append(pair)
+    rows.append([
+        button("Back", callback_data="set:open", icon="BACK_ARROW", style="primary"),
+        button("Close", callback_data="ui:close", icon="CLOSE", style="danger"),
+    ])
     rich = (
-        f"<h3>{pe('SLIDERS')} Modes</h3>"
+        f"<h3>{pe('SLIDERS')} Cleaning Modes</h3>"
         f"<p>Selected: {pe(cur_icon)} <b>{esc(cur_label)}</b> — <i>{esc(cur_desc)}</i></p>"
-        + "".join(rows_html)
-        + f"<p>{rich_btn('Back', callback_data='set:open', icon='BACK_ARROW', style='primary')} "
-        f"{rich_btn('Close', callback_data='ui:close', icon='CLOSE', style='danger')}</p>"
     )
-    return rich, {"inline_keyboard": fb_rows}
+    return rich, {"inline_keyboard": rows}
 
 
 def stats_card(chat_title: str, s: ChatSettings, st: dict) -> Tuple[str, dict]:
@@ -440,9 +371,6 @@ def stats_card(chat_title: str, s: ChatSettings, st: dict) -> Tuple[str, dict]:
         f"<li>Last bot: {esc(s.last_bot_seen_name or 'none')} ({fmt_ago(s.last_bot_seen_at)})</li>"
         f"</ul>"
         f"<details><summary>{pe('BOT')} Top Cleaned Bots</summary><ul>{off_html}</ul></details>"
-        f"<p>{rich_btn('Refresh', callback_data='stats:open', icon='REFRESH', style='primary')} "
-        f"{rich_btn('Settings', callback_data='set:open', icon='SETTINGS')} "
-        f"{rich_btn('Close', callback_data='ui:close', icon='CLOSE', style='danger')}</p>"
     )
     kb = {
         "inline_keyboard": [
@@ -477,9 +405,6 @@ def diag_card(
         f"<li>API RTT: <code>{api_rtt_ms:.0f} ms</code> · Queue: <code>{queue_depth}</code></li>"
         f"<li>Rich UI: {'on' if rich_active else 'html fallback'} · Custom emoji: {'on' if emoji_active else 'unicode'}</li>"
         f"</ul>"
-        f"<p>{rich_btn('Re-check', callback_data='diag:open', icon='REFRESH', style='primary')} "
-        f"{rich_btn('Settings', callback_data='set:open', icon='SETTINGS')} "
-        f"{rich_btn('Close', callback_data='ui:close', icon='CLOSE', style='danger')}</p>"
     )
     kb = {
         "inline_keyboard": [
@@ -520,15 +445,6 @@ def staff_card(
         f"<details><summary>{pe('STATS')} Modes &amp; Top Bots</summary>"
         f"<p>Modes: <code>{esc(modes_str)}</code></p><ul>{top_html}</ul></details>"
         f"{_notice_html(maint)}"
-        f"<p>"
-        f"{rich_btn('Maint Off' if maint.enabled else 'Maint On', callback_data='staff:maint_toggle', icon='CHECK_CIRCLE' if maint.enabled else 'WARNING', style='success' if maint.enabled else 'danger')} "
-        f"{rich_btn('Refresh', callback_data='staff:open', icon='REFRESH', style='primary')} "
-        f"{rich_btn('Audit', callback_data='staff:audit', icon='RULES')}"
-        f"</p>"
-        f"<p>"
-        f"{rich_btn(eng_lbl, callback_data='staff:engine_toggle', icon='POWER')} "
-        f"{rich_btn('Close', callback_data='ui:close', icon='CLOSE', style='danger')}"
-        f"</p>"
     )
     kb = {
         "inline_keyboard": [

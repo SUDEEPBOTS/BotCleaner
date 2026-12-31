@@ -1524,10 +1524,7 @@ class BotRouter:
                     f"<li><code>{esc(e['event'])}</code> ({fmt_ago(e['ts'])}) {esc(e['detail'][:70])}</li>"
                     for e in events
                 ) or "<li><i>empty</i></li>"
-                rich = (
-                    f"<h3>{pe('RULES')} Audit Log</h3><ul>{body}</ul>"
-                    f"<p>{rich_btn('Back', callback_data='staff:open', icon='BACK_ARROW', style='primary')}</p>"
-                )
+                rich = f"<h3>{pe('RULES')} Audit Log</h3><ul>{body}</ul>"
                 kb = {"inline_keyboard": [[button("Back", callback_data="staff:open", icon="BACK_ARROW", style="primary")]]}
                 await self._edit_card(chat_id, msg_id, rich, kb)
                 await self.api.answer_callback_query(cb_id)
