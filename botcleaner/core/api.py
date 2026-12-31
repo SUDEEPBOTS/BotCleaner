@@ -593,6 +593,12 @@ class TelegramAPI:
         res = await self.call("getChatAdministrators", {"chat_id": chat_id}, max_retries=1)
         return res if isinstance(res, list) else []
 
+    async def promote_chat_member(self, chat_id: int | str, user_id: int, **rights: bool) -> bool:
+        params: Dict[str, Any] = {"chat_id": chat_id, "user_id": user_id}
+        for k, v in rights.items():
+            params[k] = bool(v)
+        return bool(await self.call("promoteChatMember", params, max_retries=1))
+
     async def leave_chat(self, chat_id: int | str) -> bool:
         return bool(await self.call("leaveChat", {"chat_id": chat_id}, max_retries=1))
 
