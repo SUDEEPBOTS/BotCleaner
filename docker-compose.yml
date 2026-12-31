@@ -1,0 +1,11 @@
+services:
+  botcleaner:
+    build: .
+    container_name: botcleaner
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+    ports:
+      - "8080:8080"
