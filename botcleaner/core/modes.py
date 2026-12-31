@@ -1,5 +1,3 @@
-"""12-mode Bot Message Cleaner rule engine & sliding-window raid detector."""
-
 from __future__ import annotations
 
 import collections
@@ -11,7 +9,7 @@ from typing import Deque, Dict, Iterable, List, Optional, Set, Tuple
 from .db import ChatSettings
 
 MODE_META: Dict[str, Tuple[str, str, str]] = {
-    # key: (label, icon_key, short_desc)
+
     "off": ("Off", "STOP", "Monitoring & stats only; deletes nothing."),
     "standard": ("Standard", "SHIELD_CHECK", "Auto-deletes bot messages & optional /commands after delay."),
     "instant": ("Instant", "BOLT", "Deletes non-whitelisted bot messages immediately (0s)."),
@@ -39,7 +37,7 @@ _MEDIA_FIELDS = (
     "video_note",
 )
 
-# Telegram system account IDs (auto-forwards, anonymous group admins, channel posts)
+
 TELEGRAM_SERVICE_ID = 777000
 GROUP_ANONYMOUS_BOT_ID = 1087968824
 CHANNEL_BOT_ID = 136817688
@@ -49,7 +47,7 @@ _AUTO_RAID_MODES = {"standard", "instant", "strict", "night", "raid", "whitelist
 
 @dataclass(frozen=True)
 class DeleteDecision:
-    action: str  # "keep" | "delete" | "dry_run"
+    action: str
     delay: int = 0
     reason: str = ""
     category: str = ""
@@ -57,7 +55,7 @@ class DeleteDecision:
 
 
 class RaidTracker:
-    """In-memory sliding-window tracker for single-bot & multi-bot burst detection."""
+
 
     def __init__(self) -> None:
         self._bot_buckets: Dict[Tuple[int, int], Deque[float]] = {}
@@ -90,7 +88,7 @@ class RaidTracker:
             if len(dq) >= threshold:
                 hit = True
 
-        # Per-chat aggregate detector catches coordinated multi-bot raids (2x threshold)
+
         chat_thr = max(4, threshold * 2)
         cdq = self._chat_buckets.get(chat_id)
         if cdq is None:
@@ -139,7 +137,7 @@ def extract_command(message: dict) -> Optional[str]:
     text = message.get("text") or message.get("caption") or ""
     if not text.startswith("/"):
         return None
-    # Prefer Telegram's own bot_command entity when present
+
     entities = message.get("entities") or message.get("caption_entities") or []
     if isinstance(entities, list) and entities:
         first_ent = entities[0]
@@ -212,7 +210,7 @@ def evaluate_message(
     now_ts: Optional[int] = None,
     now_utc: Optional[dt.datetime] = None,
 ) -> DeleteDecision:
-    """Decide whether a group message should be kept, deleted, or dry-run logged."""
+
     if not isinstance(message, dict):
         return DeleteDecision("keep", reason="invalid_message")
 
@@ -223,7 +221,7 @@ def evaluate_message(
     via_bot = message.get("via_bot") if isinstance(message.get("via_bot"), dict) else None
     is_inline = via_bot is not None
 
-    # HARD SAFETY: never delete own messages, anonymous group admins, or linked-channel auto-forwards
+
     if self_bot_id is not None and sender_id == self_bot_id:
         return DeleteDecision("keep", reason="self_message")
 
@@ -233,7 +231,7 @@ def evaluate_message(
     if is_telegram_system_sender(message):
         return DeleteDecision("keep", reason="system_or_anon_admin")
 
-    # Never auto-delete @Channel_Bot send-as-channel posts unless explicitly blacklisted
+
     bl_set = {x.lower().lstrip("@") for x in blacklist}
     if sender_id == CHANNEL_BOT_ID and not _matches_list(sender, bl_set):
         return DeleteDecision("keep", reason="channel_sender")
@@ -281,7 +279,7 @@ def evaluate_message(
             )
         return False
 
-    # Inline `via_bot` result checks (works even when sent by a human user)
+
     if is_inline:
         if _matches_list(via_bot, wl_set):
             return DeleteDecision("keep", reason="whitelisted_via_bot")
@@ -298,7 +296,7 @@ def evaluate_message(
             delay = 0 if effective_mode in {"inline", "strict", "instant", "whitelist_only", "raid"} else settings.bot_delay
             return verdict(delay, "inline_via_bot", "inline")
 
-    # Messages sent directly by OTHER bots (Bot-to-Bot Communication Update!)
+
     if sender_is_bot:
         if _matches_list(sender, wl_set):
             return DeleteDecision("keep", reason="whitelisted_bot")
@@ -347,7 +345,7 @@ def evaluate_message(
 
         return DeleteDecision("keep", reason="bot_allowed")
 
-    # Messages sent by HUMAN users (command trigger cleanup)
+
     cmd = extract_command(message)
     if cmd:
         if cmd in cmd_wl:

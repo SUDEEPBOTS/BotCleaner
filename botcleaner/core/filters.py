@@ -1,5 +1,3 @@
-"""Link, bot spam-link, and user bio content detectors (ReDoS-safe)."""
-
 from __future__ import annotations
 
 import re
@@ -7,13 +5,13 @@ from dataclasses import dataclass
 from typing import Iterable, List, Optional, Set
 from urllib.parse import parse_qs, urlparse
 
-# Strip zero-width evasion chars and normalize full-width dots before scanning
+
 _ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff]")
 _OBFUSCATED_SEP_RE = re.compile(r"(?:\[\s*\.\s*\]|\(\s*\.\s*\)|\{\s*\.\s*\})")
 _SPACED_TG_RE = re.compile(r"\bt\s*\.\s*m\s*e\s*/\s*", re.IGNORECASE)
 _HXXP_RE = re.compile(r"\bhxxps?://", re.IGNORECASE)
 
-# Linear-time bounded patterns (safe against adversarial ReDoS payloads)
+
 _SCHEME_URL_RE = re.compile(r"(?i)(?:https?://|tg://|www\.)[^\s<>\"']{1,512}")
 _KNOWN_HOST_RE = re.compile(
     r"(?i)(?<![@\w])(?:t\.me|telegram\.me|telegram\.dog|chat\.whatsapp\.com|discord\.gg|discord\.com/invite)(?:/[^\s<>\"']{0,256})?"
@@ -47,7 +45,7 @@ SPAM_PATTERNS: Set[str] = {
 
 @dataclass(frozen=True)
 class DetectionHit:
-    kind: str  # "link" | "invite" | "shortener" | "spam_link" | "mention" | "bio_link" | "bio_invite" | "bio_keyword"
+    kind: str
     match: str
     domain: str = ""
 
@@ -63,7 +61,7 @@ def _normalize_text(text: str) -> str:
 
 def _find_urls_linear(norm_text: str) -> List[str]:
     found: List[str] = []
-    # Scan per whitespace token capped to avoid pathological backtracking
+
     for tok in norm_text.split():
         if len(tok) > 512:
             tok = tok[:512]
@@ -127,7 +125,7 @@ def extract_urls_from_message(message: dict) -> List[str]:
                     seg = encoded[off * 2 : (off + ln) * 2].decode("utf-16-le", errors="ignore")
                     if seg:
                         urls.append(_normalize_text(seg))
-    # Also inspect inline keyboard button URLs sent by spam bots!
+
     markup = message.get("reply_markup")
     if isinstance(markup, dict):
         for row in markup.get("inline_keyboard") or []:
@@ -154,7 +152,7 @@ def scan_message_links(
 
     for u in urls:
         dom = _extract_domain(u)
-        # Check invites BEFORE domain allowlist so allowlisting t.me doesn't bypass anti-invite
+
         if block_invites and _INVITE_RE.search(u):
             return DetectionHit("invite", u[:120], dom)
         if _domain_allowed(dom, allow):

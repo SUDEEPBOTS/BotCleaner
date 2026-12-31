@@ -1,5 +1,3 @@
-"""Environment configuration parsing and validation."""
-
 from __future__ import annotations
 
 import os
@@ -8,7 +6,7 @@ from typing import FrozenSet, Tuple
 
 try:
     from dotenv import load_dotenv
-except ImportError:  # pragma: no cover
+except ImportError:
     load_dotenv = None
 
 
@@ -93,7 +91,7 @@ class Config:
     sync_emoji_packs: Tuple[str, ...] = ("Musiciconis", "StatusPackNew", "SoLo_HaMiD", "AIActions")
     api_id: int | None = None
     api_hash: str = ""
-    bio_backend: str = "auto"  # auto | kurigram | botapi | off
+    bio_backend: str = "auto"
     bio_cache_ttl: int = 1800
     support_url: str = ""
     updates_url: str = ""

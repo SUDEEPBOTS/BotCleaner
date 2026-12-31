@@ -1,15 +1,3 @@
-"""Render / 24x7 keep-alive entrypoint with GET + HEAD HTTP server and bot runner.
-
-Usage on Render Web Service:
-    python server.py
-
-- Reuses `botcleaner.health.HealthServer` so both `GET` and `HEAD` work consistently
-  on `/`, `/health`, `/healthz`, `/ping`, and `/metrics`.
-- Loads `.env` if present.
-- Starts `botcleaner` immediately when `BOT_TOKEN` is configured; otherwise returns
-  `503 Service Unavailable` (or `200 OK` only when `ALLOW_KEEPALIVE_ONLY=1`).
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -20,7 +8,7 @@ import time
 
 try:
     from dotenv import load_dotenv
-except ImportError:  # pragma: no cover
+except ImportError:
     load_dotenv = None
 
 from config import parse_ascii_int
@@ -28,7 +16,7 @@ from botcleaner.web.health import HealthServer
 
 logger = logging.getLogger("botcleaner.server")
 
-# Public alias for backwards compatibility & tests
+
 KeepAliveServer = HealthServer
 
 
@@ -72,7 +60,7 @@ async def _run_render() -> None:
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
             loop.add_signal_handler(sig, stop_event.set)
-        except NotImplementedError:  # pragma: no cover
+        except NotImplementedError:
             pass
 
     def _status() -> dict:

@@ -1,5 +1,3 @@
-"""TTL-cached Telegram group administrator & bot-rights checker."""
-
 from __future__ import annotations
 
 import logging
@@ -104,7 +102,7 @@ class PermissionCache:
     ) -> bool:
         if user_id in owner_ids or user_id in staff_ids:
             return True
-        # Anonymous group admin sends as the group itself
+
         if sender_chat_id is not None and sender_chat_id == chat_id:
             return True
         admins = await self.get_admin_ids(api, chat_id)

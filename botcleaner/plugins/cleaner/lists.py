@@ -1,5 +1,3 @@
-"""Cleaner lists plugin — bot whitelist/blacklist, command exemptions, log chat, night & raid."""
-
 from __future__ import annotations
 
 from botcleaner.core.plugin_loader import PluginRegistry

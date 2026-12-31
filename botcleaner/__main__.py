@@ -1,5 +1,3 @@
-"""BotCleaner runtime entrypoint: polling loop, scheduler, health server, graceful shutdown."""
-
 from __future__ import annotations
 
 import asyncio
@@ -49,7 +47,7 @@ async def run() -> None:
         level=getattr(logging, config.log_level, logging.INFO),
         format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
     )
-    # CRITICAL: httpx/httpcore log full request URLs including BOT_TOKEN at INFO/DEBUG!
+
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 
@@ -75,7 +73,7 @@ async def run() -> None:
     bot_username = ""
     is_ready = False
     try:
-        # Bind $PORT immediately so Render/Railway health checks pass during Telegram auth
+
         def status_snapshot() -> dict:
             sched_alive = scheduler.is_running
             return {
@@ -113,7 +111,7 @@ async def run() -> None:
         if config.emoji_mode != "off" and config.sync_emoji_packs:
             await sync_sticker_packs(api, config.sync_emoji_packs)
 
-        # Auto-discover & load every plugin under botcleaner/plugins/ (and optional custom dir)
+
         plugins = PluginRegistry()
         plugins.load_package_plugins("botcleaner.plugins")
         import os
@@ -161,7 +159,7 @@ async def run() -> None:
         for sig in (signal.SIGINT, signal.SIGTERM):
             try:
                 loop.add_signal_handler(sig, stop_event.set)
-            except NotImplementedError:  # pragma: no cover
+            except NotImplementedError:
                 pass
 
         scheduler.start()

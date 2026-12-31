@@ -1,5 +1,3 @@
-"""Guards plugin — Link, Bot Spam-Link & Bio protection controls."""
-
 from __future__ import annotations
 
 from botcleaner.core.plugin_loader import PluginRegistry

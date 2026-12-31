@@ -1,12 +1,3 @@
-"""Auto-discovering plugin loader (YukiMusic / AniyaMusic / PulseRustMusic style).
-
-Drop any `.py` file inside `botcleaner/plugins/` (or any subfolder like `plugins/custom/`)
-exposing `setup(registry: PluginRegistry)` and it loads automatically on startup —
-zero edits to `__main__.py` or `router.py` required.
-
-Files or folders starting with `_` (e.g. `_example_plugin.py.example`) are skipped.
-"""
-
 from __future__ import annotations
 
 import importlib
@@ -131,7 +122,7 @@ class PluginRegistry:
         owner_only: bool = False,
         dm_only: bool = False,
     ) -> Callable[[CommandHandler], CommandHandler]:
-        """Decorator registering one or more command names (without leading `/`)."""
+
 
         def decorator(fn: CommandHandler) -> CommandHandler:
             for nm in names:
@@ -154,7 +145,7 @@ class PluginRegistry:
         return decorator
 
     def callback(self, prefix: str) -> Callable[[CallbackHandler], CallbackHandler]:
-        """Decorator matching inline button `callback_data` starting with `prefix`."""
+
 
         def decorator(fn: CallbackHandler) -> CallbackHandler:
             self.callbacks.append((prefix, fn, self._current_plugin))
@@ -163,7 +154,7 @@ class PluginRegistry:
         return decorator
 
     def message_hook(self, fn: MessageHook) -> MessageHook:
-        """Decorator registering a hook invoked on non-command messages. Return True to stop chain."""
+
         self.message_hooks.append((fn, self._current_plugin))
         return fn
 
@@ -174,9 +165,9 @@ class PluginRegistry:
         return None
 
     def load_package_plugins(self, package_name: str = "botcleaner.plugins") -> List[str]:
-        """Recursively discover and load every `*.py` module under `package_name`."""
+
         pkg = importlib.import_module(package_name)
-        pkg_path = pathlib.Path(pkg.__file__).resolve().parent  # type: ignore[arg-type]
+        pkg_path = pathlib.Path(pkg.__file__).resolve().parent
         files = sorted(pkg_path.rglob("*.py"))
         for fp in files:
             rel = fp.relative_to(pkg_path)
@@ -194,7 +185,7 @@ class PluginRegistry:
         return list(self.loaded_plugins)
 
     def load_directory(self, directory: str | pathlib.Path) -> List[str]:
-        """Load standalone custom `*.py` plugins from any filesystem directory."""
+
         base = pathlib.Path(directory).resolve()
         if not base.is_dir():
             return []

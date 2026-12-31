@@ -1,5 +1,3 @@
-"""Persistent background batch-deletion scheduler (100-ID deleteMessages chunks)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -14,7 +12,7 @@ from ..utils.emoji import esc, pe
 
 logger = logging.getLogger(__name__)
 
-# Telegram Bot API forbids deleting messages older than 48 hours
+
 TELEGRAM_DELETE_MAX_AGE_SEC = 48 * 3600 - 120
 
 
@@ -114,7 +112,7 @@ class CleanerScheduler:
                 await self.db.remove_tracked(chat_id, msg_ids)
             except TelegramAPIError as exc:
                 if exc.code == 429 or exc.code >= 500 or exc.code == 0:
-                    # Keep transient failures for retry with backoff instead of dropping
+
                     wait_s = max(5, min(60, int(exc.retry_after or 10)))
                     await self.db.defer_scheduled(chat_id, msg_ids, now + wait_s)
                     logger.warning("Transient delete error in chat %s; deferred %ds: %s", chat_id, wait_s, exc.description)
@@ -138,7 +136,7 @@ class CleanerScheduler:
 
             if deleted > 0:
                 offenders: Dict[str, Tuple[str, int]] = {}
-                # Credit offenders up to the number actually reported deleted
+
                 for r in valid_rows[:deleted]:
                     bid = r.get("bot_id")
                     bname = str(r.get("bot_name") or "").strip()
@@ -202,6 +200,6 @@ class CleanerScheduler:
             bot_name=bot_name,
             created_at=msg_date if msg_date else now,
         )
-        # Wake the unified batcher immediately for 0s deletes — fast AND 100-ID batched!
+
         if delay <= 0:
             self.wake()

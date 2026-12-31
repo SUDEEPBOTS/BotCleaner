@@ -1,5 +1,3 @@
-"""Tools plugin — documents & exposes auto-loaded utility commands (/start, /help, /ping, /stats, /diag)."""
-
 from __future__ import annotations
 
 from botcleaner.core.plugin_loader import CommandContext, PluginRegistry

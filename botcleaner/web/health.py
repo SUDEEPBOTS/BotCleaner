@@ -1,5 +1,3 @@
-"""Zero-dependency asyncio HTTP /health and /metrics server (supports GET & HEAD)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -43,7 +41,7 @@ class HealthServer:
             method = parts[0].upper()
             raw_path = parts[1]
             path = raw_path.split("?", 1)[0]
-            # Drain headers quickly with bounded count
+
             for _ in range(64):
                 hdr = await asyncio.wait_for(reader.readline(), timeout=2.0)
                 if not hdr or hdr in {b"\r\n", b"\n"}:

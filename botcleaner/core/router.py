@@ -1,5 +1,3 @@
-"""Complete update router for BotCleaner (messages, edits, callbacks, membership)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -254,7 +252,7 @@ class BotRouter:
         is_anon_admin = sender_chat_id is not None and int(sender_chat_id) == chat_id
         is_auto_fwd = bool(message.get("is_automatic_forward"))
 
-        # Hard anti-loop guard: never react to our own messages
+
         if sender_id == self.bot_id:
             return
 
@@ -270,13 +268,13 @@ class BotRouter:
             active=True,
         )
 
-        # Track pin service updates so pinned bot messages respect keep_pinned
+
         pinned = message.get("pinned_message")
         if isinstance(pinned, dict) and pinned.get("message_id"):
             s_cur = await self.db.get_settings(chat_id)
             await self.db.mark_pinned(chat_id, int(pinned["message_id"]), True, cancel_scheduled=s_cur.keep_pinned)
 
-        # Commands: allow humans AND anonymous group admins; block other bots to prevent loops!
+
         text = message.get("text") or ""
         allow_cmd = (not is_edit) and (not sender_is_bot or is_anon_admin)
         cmd = extract_command(message) if allow_cmd else None
@@ -292,7 +290,7 @@ class BotRouter:
                         await self._evaluate_and_schedule(message, chat_id, is_edit=False)
                     return
 
-        # Group / supergroup automated bot-message cleanup
+
         if chat_type in {"group", "supergroup"}:
             if sender_is_bot and not is_edit and not is_anon_admin and not is_auto_fwd and sender_id != 777000:
                 await self.db.track_bot_message(
@@ -305,7 +303,7 @@ class BotRouter:
                 )
             await self._evaluate_and_schedule(message, chat_id, is_edit=is_edit)
 
-        # Custom plugin message hooks
+
         if self.plugins.message_hooks:
             mctx = MessageContext(router=self, message=message, chat_id=chat_id, chat_type=chat_type, is_edit=is_edit)
             for hook, pname in self.plugins.message_hooks:
@@ -329,7 +327,7 @@ class BotRouter:
         warn_limit: int,
         msg_date: Optional[int],
     ) -> None:
-        # Always delete the offending message immediately via unified batcher
+
         await self.scheduler.schedule_or_dry_run(
             chat_id=chat_id,
             message_id=message_id,
@@ -369,7 +367,7 @@ class BotRouter:
         else:
             notice = f"{pe('TRASH')} Removed {esc(display_name)} — {esc(label)}."
 
-        # Per-(chat, user) notice cooldown so group chat never gets spammed
+
         now_m = time.monotonic()
         key = (chat_id, user_id)
         if len(self._guard_notice_cd) > 2048:
@@ -381,7 +379,7 @@ class BotRouter:
             await self._send_temp(chat_id, notice, ttl=18)
 
     async def _check_link_and_bio_guards(self, message: dict, chat_id: int, *, is_edit: bool) -> bool:
-        """Returns True if message was handled/removed by Link or Bio Guard."""
+
         if is_telegram_system_sender(message):
             return False
         sender = message.get("from") or {}
@@ -401,12 +399,12 @@ class BotRouter:
         msg_date = int(message.get("date") or time.time())
         display = _bot_display_name(sender)
 
-        # Exempt group admins from human link/bio guards (unless bot spam-link rule applies)
+
         is_admin = False
         if not sender_is_bot:
             is_admin = await self._can_admin_chat(chat_id, sender_id, (message.get("sender_chat") or {}).get("id"))
 
-        # Check bot whitelist before touching a bot's link
+
         wl_bots = set(await self.db.get_bot_list(chat_id, "whitelist")) if sender_is_bot else set()
         bot_whitelisted = sender_is_bot and (
             str(sender_id) in wl_bots or str(sender.get("username") or "").lower() in wl_bots
@@ -414,7 +412,7 @@ class BotRouter:
 
         link_wl = await self.db.get_filter_list(chat_id, "link_wl")
 
-        # 1. Link & Bot Spam-Link Detector
+
         if settings.anti_link and not is_admin and not bot_whitelisted:
             if not sender_is_bot or settings.link_bots_always:
                 hit = scan_message_links(
@@ -442,7 +440,7 @@ class BotRouter:
                     )
                     return True
 
-        # 2. Bio Detector (humans only; cached via Kurigram MTProto or Bot API)
+
         if settings.anti_bio_link and not sender_is_bot and not is_edit:
             if settings.bio_exempt_admins and is_admin:
                 return False
@@ -477,7 +475,7 @@ class BotRouter:
         return False
 
     async def _evaluate_and_schedule(self, message: dict, chat_id: int, *, is_edit: bool) -> None:
-        # Run Link & Bio guards first (instant enforcement on spam links/invites/promo bios)
+
         if await self._check_link_and_bio_guards(message, chat_id, is_edit=is_edit):
             return
 
@@ -559,19 +557,19 @@ class BotRouter:
         parts = text.split()
         args = parts[1:]
         is_group = chat_type in {"group", "supergroup"}
-        # Only pass message_thread_id in actual forum topics (not normal reply threads)
+
         thread_id = message.get("message_thread_id") if message.get("is_topic_message") else None
         is_staff = await self._is_staff(user_id)
         is_owner = self._is_owner(user_id)
 
-        # Maintenance gate for non-staff users
+
         maint = await self.db.get_maintenance()
         public_cmds = {"start", "help", "ping"}
         if maint.enabled and not is_staff and cmd not in public_cmds:
             await self._maybe_send_maint_notice(chat_id, maint)
             return True
 
-        # Check auto-loaded custom plugins first (users can drop *.py into botcleaner/plugins/)
+
         plugin_cmd = self.plugins.commands.get(cmd)
         if plugin_cmd is not None:
             if plugin_cmd.dm_only and is_group:
@@ -606,9 +604,9 @@ class BotRouter:
             await plugin_cmd.handler(pctx)
             return True
 
-        # --- Public commands ---
+
         if cmd == "start":
-            # Support DM deep-links: ?start=help | admin | modes | guards | setup | staff
+
             if not is_group and args:
                 payload = args[0].strip().lower()
                 dl_map = {
@@ -655,7 +653,7 @@ class BotRouter:
             )
             return True
 
-        # --- Staff / Owner commands (sensitive outputs restricted to DM) ---
+
         if cmd in {"staff", "gstats"}:
             if not is_staff:
                 return True
@@ -811,7 +809,7 @@ class BotRouter:
             )
             return True
 
-        # --- Group admin commands ---
+
         group_cmds = {
             "settings", "panel", "modes", "mode", "stats", "diag", "cleanbots", "purge",
             "wl", "bl", "cmdwl", "timer", "cmdtimer", "setlog", "clearlog", "night", "raid",
@@ -986,7 +984,7 @@ class BotRouter:
             if target_log is None:
                 await self._send_temp(chat_id, "Usage: <code>/setlog &lt;channel_or_group_id&gt;</code>", ttl=20, thread_id=thread_id)
                 return True
-            # Security: verify invoking user is an admin/creator of the target log chat (unless global staff)
+
             if not is_staff and target_log != chat_id:
                 try:
                     cm = await self.api.get_chat_member(target_log, user_id)
@@ -1147,7 +1145,7 @@ class BotRouter:
             await self._send_temp(chat_id, f"{pe('CHECK_CIRCLE')} Warnings cleared for {esc(target_name)}.", ttl=20, thread_id=thread_id)
             return
 
-        # Safety: never moderate self or group admins
+
         if target_id == self.bot_id:
             await self._send_temp(chat_id, f"{pe('LOCK')} Cannot target myself.", ttl=15, thread_id=thread_id)
             return
@@ -1220,7 +1218,7 @@ class BotRouter:
         display = target
         rep = message.get("reply_to_message")
         if not target and isinstance(rep, dict):
-            # Prefer inline via_bot over human sender when replying to an inline bot message
+
             rf = rep.get("via_bot") if isinstance(rep.get("via_bot"), dict) else (rep.get("from") or {})
             if rf.get("id"):
                 target = str(rf["id"])
@@ -1355,7 +1353,7 @@ class BotRouter:
             idx = 1
 
         rep = message.get("reply_to_message")
-        # Ignore implicit forum topic root service message so `/broadcast all Hello` works inside topics
+
         if isinstance(rep, dict) and (rep.get("forum_topic_created") or rep.get("forum_topic_edited")):
             rep = None
         copy_src: Optional[Tuple[int, int]] = None
@@ -1376,7 +1374,7 @@ class BotRouter:
             )
             return
 
-        # Claim flag synchronously before first await to prevent TOCTOU overlap
+
         self._broadcast_running = True
         try:
             targets = await self.db.list_target_chats(target)
@@ -1477,7 +1475,7 @@ class BotRouter:
         if not cb_id or not chat_id or not msg_id:
             return
 
-        # Close button
+
         if data == "ui:close":
             if is_group and not await self._can_admin_chat(chat_id, user_id):
                 await self.api.answer_callback_query(cb_id, "Admins only.", show_alert=True)
@@ -1489,7 +1487,7 @@ class BotRouter:
                 pass
             return
 
-        # Help pagination (allowed for everyone; NEVER render Staff tab in public groups!)
+
         if data.startswith("help:"):
             page = data.split(":", 1)[1]
             maint = await self.db.get_maintenance()
@@ -1498,7 +1496,7 @@ class BotRouter:
             await self.api.answer_callback_query(cb_id)
             return
 
-        # Staff callbacks (strict RBAC)
+
         if data.startswith("staff:"):
             if not is_staff:
                 await self.api.answer_callback_query(cb_id, "Staff only.", show_alert=True)
@@ -1552,7 +1550,7 @@ class BotRouter:
             await self._edit_card(chat_id, msg_id, t, kb)
             return
 
-        # Group admin callbacks (strict admin gate!)
+
         if is_group and not await self._can_admin_chat(chat_id, user_id):
             await self.api.answer_callback_query(cb_id, "Only group admins can change settings.", show_alert=True)
             return
@@ -1678,7 +1676,7 @@ class BotRouter:
                 await self.api.answer_callback_query(cb_id, f"Failed: {exc.description[:120]}", show_alert=True)
             return
 
-        # Dispatch custom plugin inline callbacks
+
         cb_handler = self.plugins.find_callback(data)
         if cb_handler is not None:
             cctx = CallbackContext(

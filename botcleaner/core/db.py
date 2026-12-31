@@ -1,5 +1,3 @@
-"""Thread-safe SQLite (WAL) persistence layer for BotCleaner."""
-
 from __future__ import annotations
 
 import asyncio
@@ -26,25 +24,25 @@ class ChatSettings:
     keep_reply_to_admin: bool = True
     panel_ttl: int = 90
     log_chat_id: Optional[int] = None
-    night_start: int = 23  # 0..23
-    night_end: int = 7     # 0..23
-    night_tz_offset: int = 330  # minutes from UTC (default +5:30 IST)
+    night_start: int = 23
+    night_end: int = 7
+    night_tz_offset: int = 330
     night_mode_target: str = "strict"
     raid_enabled: bool = True
     raid_threshold: int = 6
     raid_window: int = 10
     raid_duration: int = 120
     raid_until: int = 0
-    # Link / Bot-spam-link detector
+
     anti_link: bool = True
     link_bots_always: bool = True
     link_block_invites: bool = True
     link_block_shorteners: bool = True
     link_block_mentions: bool = False
-    link_action: str = "delete"  # delete | warn | mute | ban
-    # Bio detector
+    link_action: str = "delete"
+
     anti_bio_link: bool = False
-    bio_action: str = "delete"   # delete | warn | mute | ban
+    bio_action: str = "delete"
     bio_check_invites: bool = True
     bio_block_mentions: bool = True
     bio_exempt_admins: bool = True
@@ -68,7 +66,7 @@ class MaintenanceState:
 
 
 class Database:
-    """Async-safe wrapper around SQLite WAL database."""
+
 
     def __init__(self, path: str = "data/botcleaner.db") -> None:
         self.path = path
@@ -243,7 +241,7 @@ class Database:
             );
             """
         )
-        # Safe additive migrations for existing DB files
+
         existing_cols = {
             row["name"] for row in cur.execute("PRAGMA table_info(chat_settings)").fetchall()
         }
@@ -279,7 +277,6 @@ class Database:
             self._conn.execute("SELECT 1").fetchone()
         return (time.monotonic() - t0) * 1000.0
 
-    # --- Chats ---
 
     async def upsert_chat(
         self,
@@ -357,7 +354,6 @@ class Database:
             rows = self._conn.execute(sql, params).fetchall()
             return [int(r["chat_id"]) for r in rows]
 
-    # --- Settings ---
 
     _BOOL_FIELDS = {
         "clean_bots",
@@ -454,7 +450,6 @@ class Database:
             self._conn.commit()
         return await self.get_settings(chat_id)
 
-    # --- Bot Whitelist / Blacklist ---
 
     @staticmethod
     def normalize_target(raw: str) -> str:
@@ -514,7 +509,6 @@ class Database:
             ).fetchall()
             return [str(r["target"]) for r in rows]
 
-    # --- Command Whitelist ---
 
     async def add_cmd_whitelist(self, chat_id: int, command: str, added_by: int = 0) -> str:
         cmd = command.strip().lower().lstrip("/").split("@", 1)[0]
@@ -546,7 +540,6 @@ class Database:
             ).fetchall()
             return [str(r["command"]) for r in rows]
 
-    # --- Scheduled Deletions ---
 
     async def schedule_delete(
         self,
@@ -631,7 +624,6 @@ class Database:
             row = self._conn.execute("SELECT COUNT(*) AS c FROM scheduled_deletes").fetchone()
             return int(row["c"] if row else 0)
 
-    # --- Tracked Recent Bot Messages (for /cleanbots) ---
 
     async def track_bot_message(
         self,
@@ -671,7 +663,7 @@ class Database:
                 """,
                 (day, chat_id),
             )
-            # Prune periodically instead of scanning on every single bot message
+
             self._track_writes += 1
             if self._track_writes % 50 == 0:
                 self._conn.execute(
@@ -735,7 +727,6 @@ class Database:
             ).fetchall()
             return [int(r["message_id"]) for r in rows]
 
-    # --- Stats & Audit ---
 
     async def record_deleted(
         self,
@@ -884,7 +875,6 @@ class Database:
                 ).fetchall()
             return [dict(r) for r in rows]
 
-    # --- Staff & Maintenance ---
 
     async def add_staff(self, user_id: int, added_by: int = 0, role: str = "staff") -> None:
         async with self._lock:
@@ -979,7 +969,6 @@ class Database:
     def settings_to_dict(self, s: ChatSettings) -> dict:
         return asdict(s)
 
-    # --- Filter Lists (link_wl, bio_wl, bio_kw) ---
 
     @staticmethod
     def _normalize_filter_val(kind: str, value: str) -> str:
@@ -1023,7 +1012,6 @@ class Database:
             ).fetchall()
             return [str(r["value"]) for r in rows]
 
-    # --- Warnings ---
 
     async def add_warn(self, chat_id: int, user_id: int, reason: str = "") -> int:
         now = int(time.time())

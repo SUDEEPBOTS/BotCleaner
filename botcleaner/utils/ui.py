@@ -1,10 +1,3 @@
-"""Mature, minimal Telegram Rich Message (Bot API 10.1+) cards with collapsible <details> blocks.
-
-Returns `(rich_html, fallback_reply_markup)` so callers automatically degrade to standard HTML
-on older Bot API servers while rendering native collapsible sections + styled custom-emoji buttons
-on Telegram's latest clients.
-"""
-
 from __future__ import annotations
 
 import time
@@ -206,7 +199,7 @@ HELP_PAGES: Dict[str, Tuple[str, str]] = {
 
 
 def group_help_redirect_card(bot_username: str) -> Tuple[str, dict]:
-    """Compact group /help prompt that opens the full interactive guide in DM."""
+
     dm_url = f"https://t.me/{bot_username}?start=help" if bot_username else ""
     btns = []
     fb_row = []

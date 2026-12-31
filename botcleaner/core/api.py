@@ -1,13 +1,3 @@
-"""Direct async Telegram Bot API client (supports newest Bot API features).
-
-Why direct httpx instead of a lagging wrapper:
-- Zero lag for Bot-to-Bot Communication updates
-- Native support for `deleteMessages` (100-ID batches)
-- Native support for `InlineKeyboardButton.icon_custom_emoji_id` and `style`
-- Native `<tg-emoji>` HTML with automatic graceful fallback on rejection
-- Strict token redaction in all logs & exceptions
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -43,7 +33,7 @@ class TelegramAPIError(Exception):
     @property
     def is_permanent_chat_error(self) -> bool:
         desc = self.description.lower()
-        # Missing admin delete/send rights is recoverable and must NOT deactivate the chat
+
         if "have no rights" in desc or "not enough rights" in desc:
             return False
         return self.code in {403, 404} or any(
@@ -258,7 +248,6 @@ class TelegramAPI:
                 disable_custom_emojis_runtime(exc.description)
             return await self.call(method, clean)
 
-    # --- High-level methods ---
 
     async def get_me(self) -> dict:
         return await self.call("getMe")
@@ -334,7 +323,7 @@ class TelegramAPI:
         message_thread_id: Optional[int] = None,
         skip_entity_detection: bool = True,
     ) -> dict:
-        """Send a Bot API 10.1+ Rich Message with automatic fallback to standard HTML."""
+
         if rich_messages_active():
             params: Dict[str, Any] = {
                 "chat_id": chat_id,
@@ -371,7 +360,7 @@ class TelegramAPI:
         fallback_text: Optional[str] = None,
         skip_entity_detection: bool = True,
     ) -> dict:
-        """Edit a Bot API 10.1+ Rich Message in place with automatic HTML fallback."""
+
         if rich_messages_active():
             params: Dict[str, Any] = {
                 "chat_id": chat_id,
@@ -403,7 +392,7 @@ class TelegramAPI:
         *,
         until_date: int = 0,
     ) -> bool:
-        """Mute a group member (all send permissions disabled)."""
+
         return bool(
             await self.call(
                 "restrictChatMember",
@@ -452,7 +441,7 @@ class TelegramAPI:
         chat_id: int | str,
         user_id: int,
     ) -> bool:
-        """Restore the group's own default permissions (never elevates rights)."""
+
         default_perms = {
             "can_send_messages": True,
             "can_send_audios": True,
@@ -536,7 +525,7 @@ class TelegramAPI:
             raise
 
     async def delete_messages(self, chat_id: int | str, message_ids: Sequence[int]) -> int:
-        """Delete up to 100 messages per Bot API `deleteMessages` call."""
+
         unique_ids = list(dict.fromkeys(int(m) for m in message_ids if int(m) > 0))
         if not unique_ids:
             return 0

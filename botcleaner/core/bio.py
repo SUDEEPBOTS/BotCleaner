@@ -1,5 +1,3 @@
-"""Optional Kurigram (MTProto) + Bot API user-bio fetcher with TTL cache & coalescing."""
-
 from __future__ import annotations
 
 import asyncio
@@ -49,7 +47,7 @@ class BioFetcher:
         if wants_kuri:
             client = None
             try:
-                from pyrogram import Client  # Kurigram is a drop-in Pyrogram fork
+                from pyrogram import Client
 
                 client = Client(
                     name="botcleaner_bio_mtproto",
@@ -84,7 +82,7 @@ class BioFetcher:
         self._inflight.clear()
         if self._kuri_client is not None:
             try:
-                await self._kuri_client.stop()  # type: ignore[attr-defined]
+                await self._kuri_client.stop()
             except Exception:
                 pass
             self._kuri_client = None
@@ -107,13 +105,13 @@ class BioFetcher:
         if self._kuri_client is not None:
             try:
                 chat = await asyncio.wait_for(
-                    self._kuri_client.get_chat(user_id),  # type: ignore[attr-defined]
+                    self._kuri_client.get_chat(user_id),
                     timeout=self.lookup_timeout,
                 )
                 bio = str(getattr(chat, "bio", "") or "")
             except Exception as exc:
                 logger.debug("Kurigram get_chat(%s) failed: %s", user_id, type(exc).__name__)
-                # Negative cache briefly to prevent repeated hammering on failing peers
+
                 self._cache[user_id] = (now - max(0, self.cache_ttl - 300), "")
                 self._evict_if_needed(now)
                 return None
@@ -138,7 +136,7 @@ class BioFetcher:
         cached = self._cache.get(user_id)
         if cached and now - cached[0] < self.cache_ttl:
             return cached[1]
-        # Coalesce concurrent lookups for the same user across chats
+
         task = self._inflight.get(user_id)
         if task is None:
             task = asyncio.create_task(self._fetch_uncached(user_id))

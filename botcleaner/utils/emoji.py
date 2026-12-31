@@ -1,15 +1,3 @@
-"""Premium Telegram Custom Emoji registry & HTML formatting helpers.
-
-Uses verified custom emoji IDs from the owner's packs:
-- https://t.me/addemoji/Musiciconis
-- https://t.me/addemoji/StatusPackNew
-- https://t.me/addemoji/SoLo_HaMiD
-- https://t.me/addemoji/AIActions (optional dynamic sync)
-
-Degrades gracefully to standard Unicode emojis if custom emojis are disabled
-or rejected by Telegram (e.g. non-Premium bot owner account).
-"""
-
 from __future__ import annotations
 
 import html
@@ -20,7 +8,7 @@ logger = logging.getLogger(__name__)
 
 BLANK_BTN_TEXT = "\u2060"
 
-# Verified IDs synced verbatim from Musiciconis / StatusPackNew / SoLo_HaMiD packs.
+
 VERIFIED_EMOJIS: Dict[str, Tuple[str, str]] = {
     "BOT": ("6066465456754009142", "🤖"),
     "USER": ("6068943987891250263", "👤"),
@@ -99,7 +87,7 @@ _SMALL_CAPS_MAP = str.maketrans(
     "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀsᴛᴜᴠᴡxʏᴢ",
 )
 
-# Extra emoji aliases discovered dynamically from synced sticker packs (fallback char -> custom_id)
+
 PACK_BY_FALLBACK: Dict[str, str] = {}
 PACK_STATS: Dict[str, int] = {}
 
@@ -165,7 +153,7 @@ def custom_emojis_active() -> bool:
 
 
 def pe(key: str, fallback_override: Optional[str] = None) -> str:
-    """Render <tg-emoji emoji-id="...">fallback</tg-emoji> when active, else Unicode fallback."""
+
     entry = VERIFIED_EMOJIS.get(key.upper())
     if not entry:
         fb = fallback_override or "✨"
@@ -180,7 +168,7 @@ def pe(key: str, fallback_override: Optional[str] = None) -> str:
 
 
 def emoji_id(key: str) -> Optional[str]:
-    """Return custom emoji ID for Bot API icon_custom_emoji_id button fields."""
+
     if not custom_emojis_active():
         return None
     entry = VERIFIED_EMOJIS.get(key.upper())
@@ -188,7 +176,7 @@ def emoji_id(key: str) -> Optional[str]:
 
 
 def esc(text: object) -> str:
-    """HTML-escape untrusted Telegram text."""
+
     return html.escape(str(text), quote=True)
 
 
@@ -204,10 +192,7 @@ def button(
     icon: Optional[str] = None,
     style: Optional[str] = None,
 ) -> dict:
-    """Build a Bot API InlineKeyboardButton with optional style & custom emoji icon.
 
-    `style` supports Telegram Bot API values: "primary" (blue), "success" (green), "danger" (red).
-    """
     payload: dict = {"text": text}
     if callback_data is not None:
         payload["callback_data"] = callback_data
@@ -230,10 +215,7 @@ def rich_btn(
     icon: Optional[str] = None,
     style: Optional[str] = None,
 ) -> str:
-    """Render a native Bot API 10.1+ <tg-button> element inside a Rich Message.
 
-    Supports green (`success`), red (`danger`), blue (`primary`), and custom emoji inside the button.
-    """
     attrs: List[str] = []
     if callback_data is not None:
         attrs.append('type="callback_data"')
@@ -250,7 +232,7 @@ def rich_btn(
 
 
 def rich_to_plain_html(rich_html: str) -> str:
-    """Convert Rich Message HTML (`<details>`, `<h3>`, `<p>`, `<tg-button>`) to safe standard Bot API HTML."""
+
     import re
 
     out = re.sub(r"<tg-button\b[^>]*>.*?</tg-button>", "", rich_html, flags=re.DOTALL | re.IGNORECASE)
@@ -269,14 +251,14 @@ def rich_to_plain_html(rich_html: str) -> str:
 
 
 def strip_premium_markup_text(text: str) -> str:
-    """Strip <tg-emoji emoji-id="...">X</tg-emoji> tags back to X for safe retry."""
+
     import re
 
     return re.sub(r'<tg-emoji\s+emoji-id="[^"]+">(.*?)</tg-emoji>', r"\1", text, flags=re.DOTALL)
 
 
 def strip_premium_reply_markup(reply_markup: Optional[dict]) -> Optional[dict]:
-    """Return a copy of reply_markup without icon_custom_emoji_id/style fields."""
+
     if not isinstance(reply_markup, dict):
         return reply_markup
     out = dict(reply_markup)
@@ -294,14 +276,14 @@ def strip_premium_reply_markup(reply_markup: Optional[dict]) -> Optional[dict]:
 
 
 async def sync_sticker_packs(api: object, pack_names: Iterable[str]) -> Dict[str, int]:
-    """Optionally sync live custom emoji IDs from Telegram sticker/emoji packs."""
+
     PACK_STATS.clear()
     for name in pack_names:
         name = name.strip()
         if not name:
             continue
         try:
-            ss = await api.get_sticker_set(name)  # type: ignore[attr-defined]
+            ss = await api.get_sticker_set(name)
         except Exception as exc:
             logger.debug("Emoji pack sync skipped for %s: %s", name, exc)
             continue
