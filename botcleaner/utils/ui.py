@@ -97,7 +97,7 @@ HELP_PAGES: Dict[str, Tuple[str, str]] = {
             f"<li><code>/modes</code> — switch cleaning mode</li>"
             f"<li><code>/guards</code> — link &amp; bio protection panel</li>"
             f"<li><code>/cleanbots [n]</code> — purge tracked bot messages</li>"
-            f"<li><code>/timer &lt;sec&gt;</code> · <code>/cmdtimer &lt;sec&gt;</code></li>"
+            f"<li><code>/timer &lt;sec&gt;</code> · <code>/cmdtimer &lt;sec&gt;</code> · <code>/panelttl &lt;sec&gt;</code></li>"
             f"<li><code>/stats</code> · <code>/diag</code> · <code>/reload</code></li>"
             f"</ul>"
         ),
@@ -237,7 +237,7 @@ def settings_card(
         f"<i>{esc(desc)}</i></p>"
         f"<details><summary>{pe('SLIDERS')} Timers &amp; Exemptions</summary>"
         f"<ul>"
-        f"<li>Bot delay: <code>{s.bot_delay}s</code> · Cmd delay: <code>{s.cmd_delay}s</code></li>"
+        f"<li>Bot delay: <code>{s.bot_delay}s</code> · Cmd delay: <code>{s.cmd_delay}s</code> · Panel TTL: <code>{'Off' if s.panel_ttl == 0 else f'{s.panel_ttl}s'}</code></li>"
         f"<li>Media only: {_flag(s.clean_media_only)} · Bot edits: {_flag(s.clean_edited_bots)}</li>"
         f"<li>Keep pinned: {_flag(s.keep_pinned)} · Keep admin reply: {_flag(s.keep_reply_to_admin)}</li>"
         f"<li>Night window: <code>{s.night_start:02d}:00–{s.night_end:02d}:00</code> ({night_label})</li>"
@@ -268,15 +268,18 @@ def settings_card(
             button(f"Cmd Delay: {s.cmd_delay}s", callback_data="cyc:cmd_delay", icon="CLOCK"),
         ],
         [
+            button(f"Panel TTL: {'Off' if s.panel_ttl == 0 else f'{s.panel_ttl}s'}", callback_data="cyc:panel_ttl", icon="CLOCK"),
             button(f"Raid: {'On' if s.raid_enabled else 'Off'}", callback_data="tog:raid_enabled", icon="WARNING", style="success" if s.raid_enabled else "danger"),
+        ],
+        [
             button(f"Edits: {'On' if s.clean_edited_bots else 'Off'}", callback_data="tog:clean_edited_bots", style="success" if s.clean_edited_bots else None),
-        ],
-        [
             button("Purge Tracked", callback_data="act:purge50", icon="TRASH", style="danger"),
-            button("Stats", callback_data="stats:open", icon="STATS"),
         ],
         [
+            button("Stats", callback_data="stats:open", icon="STATS"),
             button("Diagnostics", callback_data="diag:open", icon="PING"),
+        ],
+        [
             button("Close", callback_data="ui:close", icon="CLOSE", style="danger"),
         ],
     ]

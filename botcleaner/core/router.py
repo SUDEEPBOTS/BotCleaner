@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 _BOT_DELAY_CYCLE = [0, 5, 10, 15, 30, 60, 120, 300, 600]
 _CMD_DELAY_CYCLE = [0, 5, 10, 15, 30, 60, 120]
+_PANEL_TTL_CYCLE = [0, 15, 30, 60, 90, 180, 300]
 _ACTION_CYCLE = ["delete", "warn", "mute", "ban"]
 
 
@@ -823,7 +824,7 @@ class BotRouter:
 
         group_cmds = {
             "settings", "panel", "modes", "mode", "stats", "diag", "cleanbots", "purge",
-            "wl", "bl", "cmdwl", "timer", "cmdtimer", "setlog", "clearlog", "night", "raid",
+            "wl", "bl", "cmdwl", "timer", "cmdtimer", "panelttl", "botttl", "setlog", "clearlog", "night", "raid",
             "guards", "link", "linkaction", "linkwl", "bio", "bioaction", "biowl", "biokw", "warnlimit",
             "reload", "del", "warns", "resetwarns", "mute", "unmute", "ban", "unban", "kick",
         }
@@ -979,15 +980,16 @@ class BotRouter:
             await self._cmd_cmd_whitelist(chat_id, user_id, args, thread_id)
             return True
 
-        if cmd in {"timer", "cmdtimer"}:
+        if cmd in {"timer", "cmdtimer", "panelttl", "botttl"}:
             raw_val = parse_ascii_int(args[0]) if args else None
             if raw_val is None:
                 await self._send_temp(chat_id, f"Usage: <code>/{cmd} &lt;0..3600&gt;</code>", ttl=20, thread_id=thread_id)
                 return True
             val = max(0, min(3600, raw_val))
-            field_name = "bot_delay" if cmd == "timer" else "cmd_delay"
+            field_name = "bot_delay" if cmd == "timer" else ("cmd_delay" if cmd == "cmdtimer" else "panel_ttl")
             await self.db.update_settings(chat_id, **{field_name: val})
-            await self._send_temp(chat_id, f"{pe('TIMER')} Set <code>{field_name}</code> to <code>{val}s</code>.", ttl=20, thread_id=thread_id)
+            label = "off (keep)" if (field_name == "panel_ttl" and val == 0) else f"{val}s"
+            await self._send_temp(chat_id, f"{pe('TIMER')} Set <code>{field_name}</code> to <code>{label}</code>.", ttl=20, thread_id=thread_id)
             return True
 
         if cmd == "setlog":
@@ -1627,14 +1629,19 @@ class BotRouter:
                 await self._send_guards_panel(chat_id, edit_msg_id=msg_id)
                 await self.api.answer_callback_query(cb_id, f"{fld} → {nxt}")
                 return
-            cycle = _BOT_DELAY_CYCLE if fld == "bot_delay" else _CMD_DELAY_CYCLE if fld == "cmd_delay" else None
+            cycle = (
+                _BOT_DELAY_CYCLE
+                if fld == "bot_delay"
+                else (_CMD_DELAY_CYCLE if fld == "cmd_delay" else (_PANEL_TTL_CYCLE if fld == "panel_ttl" else None))
+            )
             if cycle:
                 s = await self.db.get_settings(chat_id)
                 cur = int(getattr(s, fld))
                 nxt = cycle[(cycle.index(cur) + 1) % len(cycle)] if cur in cycle else cycle[0]
                 await self.db.update_settings(chat_id, **{fld: nxt})
                 await self._send_settings_panel(chat_id, edit_msg_id=msg_id)
-                await self.api.answer_callback_query(cb_id, f"{fld} → {nxt}s")
+                lbl = "Off" if (fld == "panel_ttl" and nxt == 0) else f"{nxt}s"
+                await self.api.answer_callback_query(cb_id, f"{fld} → {lbl}")
                 return
 
         if data == "stats:open":
