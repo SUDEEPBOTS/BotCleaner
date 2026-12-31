@@ -110,12 +110,21 @@ _SYSTEM_PROMPT = (
     "You can inspect settings, adjust cleaner/guard settings, perform moderation (mute/unmute/ban/unban/kick/warns), promote/demote admins, and clear the caller's own conversation memory via tools. "
     "For promote/demote requests, ALWAYS call promote_user or demote_user directly (never refuse on your own before calling the tool) — the backend enforces strict live Telegram RBAC (only group owner or admin with Add Admins right can promote/demote others; any bot-promoted admin can self-demote with demote_user(self_demote=true) without asking for their username). "
     "Use promote_user level='normal' by default (NO ban, NO add admins), level='pro' for 'pro admin' (adds ban + change info, NO add admins), level='full' for 'full admin' (all transferable rights incl. add admins, NO anonymous). "
-    "Always obey the tool result verbatim. "
+    "Always obey the tool result verbatim. Never invent commands that do not exist. "
+    "If asked for chat ID, your ID, or a replied user's ID, call get_chat_info and answer directly with the exact numeric ID. "
     "If someone says other bots' messages are not deleting, check status (clean_bots, mode, keep_reply_to_admin, bot_delay, last_bot_seen) "
     "and note @BotFather Bot-to-Bot Communication Mode + Admin Delete Rights if last_bot_seen is empty."
 )
 
 _TOOLS: List[dict] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_chat_info",
+            "description": "Return the exact numeric chat_id, chat_type, caller_user_id, and replied_user_id (if replying).",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
     {
         "type": "function",
         "function": {
@@ -893,12 +902,26 @@ async def _execute_tool(
         cleared = _clear_memory_key(_mem_key(chat_id, user_id, sender_chat_id))
         return {"ok": True, "cleared": cleared}
 
+    if name == "get_chat_info":
+        rep_uid = None
+        if isinstance(source_message, dict) and isinstance(source_message.get("reply_to_message"), dict):
+            rf = source_message["reply_to_message"].get("from") or {}
+            if rf.get("id"):
+                rep_uid = int(rf["id"])
+        return {
+            "chat_id": int(chat_id),
+            "chat_type": "group" if is_group else "private",
+            "caller_user_id": int(user_id),
+            "replied_user_id": rep_uid,
+        }
+
     if name == "get_status":
         s = await db.get_settings(chat_id)
         wl = await db.get_bot_list(chat_id, "whitelist")
         bl = await db.get_bot_list(chat_id, "blacklist")
         lwl = await db.get_filter_list(chat_id, "link_wl")
         return {
+            "chat_id": int(chat_id),
             "mode": s.mode,
             "clean_bots": s.clean_bots,
             "clean_commands": s.clean_commands,
