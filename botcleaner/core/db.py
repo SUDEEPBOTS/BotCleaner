@@ -21,7 +21,7 @@ class ChatSettings:
     clean_media_only: bool = False
     clean_edited_bots: bool = False
     keep_pinned: bool = True
-    keep_reply_to_admin: bool = True
+    keep_reply_to_admin: bool = False
     panel_ttl: int = 90
     log_chat_id: Optional[int] = None
     night_start: int = 23
@@ -113,7 +113,7 @@ class Database:
                 clean_media_only INTEGER NOT NULL DEFAULT 0,
                 clean_edited_bots INTEGER NOT NULL DEFAULT 0,
                 keep_pinned INTEGER NOT NULL DEFAULT 1,
-                keep_reply_to_admin INTEGER NOT NULL DEFAULT 1,
+                keep_reply_to_admin INTEGER NOT NULL DEFAULT 0,
                 panel_ttl INTEGER NOT NULL DEFAULT 90,
                 log_chat_id INTEGER,
                 night_start INTEGER NOT NULL DEFAULT 23,

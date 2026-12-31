@@ -27,11 +27,13 @@ class CleanerScheduler:
     ) -> None:
         self.api = api
         self.db = db
-        self.interval = max(0.2, interval)
+        self.interval = max(0.1, interval)
         self._on_missing_rights = on_missing_rights
         self._stop = asyncio.Event()
         self._wake = asyncio.Event()
         self._task: Optional[asyncio.Task[None]] = None
+        self._instant_tasks: set[asyncio.Task[None]] = set()
+        self._instant_sem = asyncio.Semaphore(24)
         self._dry_log_cd: Dict[int, float] = {}
         self.last_flush_ts: float = 0.0
         self.last_batch_deleted: int = 0
@@ -53,6 +55,8 @@ class CleanerScheduler:
     async def stop(self) -> None:
         self._stop.set()
         self._wake.set()
+        if self._instant_tasks:
+            await asyncio.wait(list(self._instant_tasks), timeout=4.0)
         if self._task:
             try:
                 await asyncio.wait_for(self._task, timeout=5.0)
@@ -190,7 +194,15 @@ class CleanerScheduler:
             return
 
         now = int(time.time())
-        delete_at = now + max(0, delay)
+        if delay <= 0:
+            task = asyncio.create_task(
+                self._instant_delete(chat_id, message_id, reason, bot_id, bot_name, msg_date or now)
+            )
+            self._instant_tasks.add(task)
+            task.add_done_callback(self._instant_tasks.discard)
+            return
+
+        delete_at = now + delay
         await self.db.schedule_delete(
             chat_id,
             message_id,
@@ -201,5 +213,37 @@ class CleanerScheduler:
             created_at=msg_date if msg_date else now,
         )
 
-        if delay <= 0:
-            self.wake()
+    async def _instant_delete(
+        self,
+        chat_id: int,
+        message_id: int,
+        reason: str,
+        bot_id: Optional[int],
+        bot_name: str,
+        created_at: int,
+    ) -> None:
+        async with self._instant_sem:
+            try:
+                ok = await self.api.delete_message(chat_id, message_id)
+                await self.db.remove_tracked(chat_id, [message_id])
+                if ok:
+                    offenders = {str(bot_id): (bot_name or str(bot_id), 1)} if bot_id is not None else None
+                    await self.db.record_deleted(chat_id, 1, offenders=offenders)
+            except TelegramAPIError as exc:
+                if exc.code == 429 or exc.code >= 500 or exc.code == 0:
+                    wait_s = max(2, min(30, int(exc.retry_after or 3)))
+                    await self.db.schedule_delete(
+                        chat_id,
+                        message_id,
+                        int(time.time()) + wait_s,
+                        reason=reason,
+                        bot_id=bot_id,
+                        bot_name=bot_name,
+                        created_at=created_at,
+                    )
+                elif exc.is_permanent_chat_error:
+                    await self.db.set_chat_active(chat_id, False)
+                    await self.db.add_audit("chat_perm_error", exc.description, chat_id=chat_id)
+                elif exc.is_missing_rights_error:
+                    if callable(self._on_missing_rights):
+                        self._on_missing_rights(chat_id)

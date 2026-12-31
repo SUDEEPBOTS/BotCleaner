@@ -97,7 +97,7 @@ class Config:
     updates_url: str = ""
     bot_api_base: str = "https://api.telegram.org"
     poll_timeout: int = 30
-    delete_batch_interval: float = 1.2
+    delete_batch_interval: float = 0.25
     max_tracked_msgs_per_chat: int = 2000
     log_level: str = "INFO"
 
@@ -140,7 +140,7 @@ class Config:
             updates_url=_clean_url(os.getenv("UPDATES_URL", "")),
             bot_api_base=os.getenv("BOT_API_BASE", "https://api.telegram.org").strip().rstrip("/"),
             poll_timeout=_parse_int("POLL_TIMEOUT", 30, 5, 50),
-            delete_batch_interval=_parse_float("DELETE_BATCH_INTERVAL", 1.2, 0.25, 10.0),
+            delete_batch_interval=_parse_float("DELETE_BATCH_INTERVAL", 0.25, 0.1, 10.0),
             max_tracked_msgs_per_chat=_parse_int("MAX_TRACKED_MSGS_PER_CHAT", 2000, 100, 50_000),
             log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO",
         )
