@@ -6,6 +6,9 @@ services:
     env_file:
       - .env
     volumes:
-      - ./data:/app/data
+      - botcleaner_data:/app/data
     ports:
       - "8080:8080"
+
+volumes:
+  botcleaner_data:

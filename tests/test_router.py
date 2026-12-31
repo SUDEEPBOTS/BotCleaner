@@ -5,11 +5,11 @@ import time
 import unittest
 from unittest.mock import AsyncMock
 
-from botcleaner.cleaner import CleanerScheduler
+from botcleaner.core.cleaner import CleanerScheduler
 from botcleaner.config import Config
-from botcleaner.db import Database
-from botcleaner.emoji import configure_emoji_mode
-from botcleaner.handlers import BotRouter
+from botcleaner.core.db import Database
+from botcleaner.utils.emoji import configure_emoji_mode
+from botcleaner.core.router import BotRouter
 
 
 def _make_fake_api():
@@ -320,7 +320,7 @@ class CleanerAndRouterTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("DM", self.api.sent[-1][1])
 
     async def test_transient_delete_error_defers_instead_of_dropping(self):
-        from botcleaner.api import TelegramAPIError
+        from botcleaner.core.api import TelegramAPIError
         await self.db.upsert_chat(-1001, "supergroup", "G")
         await self.db.schedule_delete(-1001, 777, int(time.time()) - 5, bot_id=222, bot_name="@spam")
         self.api.delete_messages.side_effect = TelegramAPIError("deleteMessages", 429, "Too Many Requests", retry_after=15)

@@ -1,0 +1,23 @@
+"""Example custom plugin — rename to `my_plugin.py` inside `botcleaner/plugins/`!
+
+It will be discovered and loaded automatically on startup (no edits to __main__.py needed).
+"""
+
+from __future__ import annotations
+
+from botcleaner.core.plugin_loader import CallbackContext, CommandContext, PluginRegistry
+from botcleaner.utils.emoji import pe, rich_btn
+
+
+def setup(registry: PluginRegistry) -> None:
+    @registry.command("hello", "hi", description="Sample custom plugin command")
+    async def hello_cmd(ctx: CommandContext) -> None:
+        text = (
+            f"<p>{pe('SPARKLES')} Hello from custom plugin!</p>"
+            f"<p>{rich_btn('Tap Me', callback_data='custom_hello:tap', icon='BOLT', style='success')}</p>"
+        )
+        await ctx.reply(text, rich=True, ttl=(30 if ctx.is_group else 0))
+
+    @registry.callback("custom_hello:")
+    async def hello_cb(ctx: CallbackContext) -> None:
+        await ctx.answer("Custom plugin works!", show_alert=True)

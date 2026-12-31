@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import httpx
 
-from .emoji import (
+from ..utils.emoji import (
     disable_button_styles_runtime,
     disable_custom_emojis_runtime,
     disable_rich_messages_runtime,

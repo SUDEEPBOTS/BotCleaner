@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: botcleaner
+    runtime: docker
+    region: singapore
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerCommand: python server.py
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: OWNER_IDS
+        sync: false
+      - key: STAFF_IDS
+        sync: false
+      - key: LOG_CHAT_ID
+        sync: false
+      - key: API_ID
+        sync: false
+      - key: API_HASH
+        sync: false
+      - key: ENABLE_PREMIUM_EMOJI
+        value: auto
+      - key: ENABLE_RICH_MESSAGES
+        value: auto
+      - key: BIO_BACKEND
+        value: auto
+      - key: DB_PATH
+        value: data/botcleaner.db
+      - key: LOG_LEVEL
+        value: INFO

@@ -9,6 +9,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
+COPY server.py .
 COPY botcleaner ./botcleaner
 
 RUN useradd -m -u 10001 botuser && mkdir -p /app/data && chown -R botuser:botuser /app

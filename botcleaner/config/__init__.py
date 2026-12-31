@@ -116,8 +116,10 @@ class Config:
 
         log_chat_id = parse_ascii_int(os.getenv("LOG_CHAT_ID", ""))
 
-        port_val = parse_ascii_int(os.getenv("PORT", "")) or parse_ascii_int(os.getenv("HEALTH_PORT", ""))
-        health_port = port_val if (port_val is not None and port_val > 0) else 8080
+        port_val = parse_ascii_int(os.getenv("PORT", ""))
+        if port_val is None or not (1 <= port_val <= 65535):
+            port_val = parse_ascii_int(os.getenv("HEALTH_PORT", ""))
+        health_port = port_val if (port_val is not None and 1 <= port_val <= 65535) else 8080
 
         return cls(
             bot_token=os.getenv("BOT_TOKEN", "").strip(),

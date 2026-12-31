@@ -6,15 +6,15 @@ from unittest.mock import AsyncMock
 
 import httpx
 
-from botcleaner.api import TelegramAPI
-from botcleaner.bio import BioFetcher
-from botcleaner.cleaner import CleanerScheduler
+from botcleaner.core.api import TelegramAPI
+from botcleaner.core.bio import BioFetcher
+from botcleaner.core.cleaner import CleanerScheduler
 from botcleaner.config import Config
-from botcleaner.db import Database, MaintenanceState
-from botcleaner.emoji import configure_emoji_mode, configure_rich_mode, rich_messages_active, rich_to_plain_html
-from botcleaner.filters import scan_bio, scan_message_links
-from botcleaner.handlers import BotRouter
-from botcleaner.ui import start_card
+from botcleaner.core.db import Database, MaintenanceState
+from botcleaner.utils.emoji import configure_emoji_mode, configure_rich_mode, rich_messages_active, rich_to_plain_html
+from botcleaner.core.filters import scan_bio, scan_message_links
+from botcleaner.core.router import BotRouter
+from botcleaner.utils.ui import start_card
 
 
 class FiltersTest(unittest.TestCase):

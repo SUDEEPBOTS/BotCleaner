@@ -8,14 +8,15 @@ import signal
 import time
 from typing import Dict, Set
 
-from .api import TelegramAPI, TelegramAPIError
-from .cleaner import CleanerScheduler
 from .config import Config
-from .db import Database
-from .emoji import configure_emoji_mode, configure_rich_mode, custom_emojis_active, rich_messages_active, sync_sticker_packs
-from .bio import BioFetcher
-from .handlers import BotRouter
-from .health import HealthServer
+from .core.api import TelegramAPI, TelegramAPIError
+from .core.bio import BioFetcher
+from .core.cleaner import CleanerScheduler
+from .core.db import Database
+from .core.plugin_loader import PluginRegistry
+from .core.router import BotRouter
+from .utils.emoji import configure_emoji_mode, configure_rich_mode, custom_emojis_active, rich_messages_active, sync_sticker_packs
+from .web.health import HealthServer
 
 logger = logging.getLogger("botcleaner")
 
@@ -70,7 +71,34 @@ async def run() -> None:
     health: HealthServer | None = None
     router: BotRouter | None = None
     active_tasks: Set[asyncio.Task[None]] = set()
+    started = time.time()
+    bot_username = ""
+    is_ready = False
     try:
+        # Bind $PORT immediately so Render/Railway health checks pass during Telegram auth
+        def status_snapshot() -> dict:
+            sched_alive = scheduler.is_running
+            return {
+                "ok": bool(sched_alive) if is_ready else True,
+                "ready": is_ready,
+                "bot": bot_username,
+                "scheduler_alive": sched_alive,
+                "uptime_sec": round(time.time() - started, 1),
+                "api_requests": api.metrics.requests,
+                "api_errors": api.metrics.errors,
+                "rate_limits": api.metrics.rate_limits,
+                "last_rtt_ms": round(api.metrics.last_rtt_ms, 1),
+                "emoji_active": custom_emojis_active(),
+                "rich_active": rich_messages_active(),
+                "bio_backend": bio_fetcher.active_backend,
+                "in_flight_updates": len(active_tasks),
+                "flushes": scheduler.total_flushes,
+                "last_batch_deleted": scheduler.last_batch_deleted,
+            }
+
+        health = HealthServer(config.health_host, config.health_port, status_snapshot)
+        await health.start()
+
         me = await api.get_me()
         bot_id = int(me["id"])
         bot_username = str(me.get("username") or "")
@@ -85,6 +113,14 @@ async def run() -> None:
         if config.emoji_mode != "off" and config.sync_emoji_packs:
             await sync_sticker_packs(api, config.sync_emoji_packs)
 
+        # Auto-discover & load every plugin under botcleaner/plugins/ (and optional custom dir)
+        plugins = PluginRegistry()
+        plugins.load_package_plugins("botcleaner.plugins")
+        import os
+        custom_dir = os.getenv("CUSTOM_PLUGINS_DIR", "").strip()
+        if custom_dir:
+            plugins.load_directory(custom_dir)
+
         router = BotRouter(
             api,
             db,
@@ -93,9 +129,9 @@ async def run() -> None:
             bot_id=bot_id,
             bot_username=bot_username,
             bio_fetcher=bio_fetcher,
+            plugins=plugins,
         )
 
-        started = time.time()
         update_sem = asyncio.Semaphore(16)
         chat_locks: Dict[int, asyncio.Lock] = {}
 
@@ -120,26 +156,6 @@ async def run() -> None:
                 async with _get_chat_lock(upd):
                     await router.handle_update(upd)
 
-        def status_snapshot() -> dict:
-            sched_alive = scheduler.is_running
-            return {
-                "ok": bool(sched_alive),
-                "bot": bot_username,
-                "scheduler_alive": sched_alive,
-                "uptime_sec": round(time.time() - started, 1),
-                "api_requests": api.metrics.requests,
-                "api_errors": api.metrics.errors,
-                "rate_limits": api.metrics.rate_limits,
-                "last_rtt_ms": round(api.metrics.last_rtt_ms, 1),
-                "emoji_active": custom_emojis_active(),
-                "rich_active": rich_messages_active(),
-                "bio_backend": bio_fetcher.active_backend,
-                "in_flight_updates": len(active_tasks),
-                "flushes": scheduler.total_flushes,
-                "last_batch_deleted": scheduler.last_batch_deleted,
-            }
-
-        health = HealthServer(config.health_host, config.health_port, status_snapshot)
         stop_event = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
@@ -148,8 +164,8 @@ async def run() -> None:
             except NotImplementedError:  # pragma: no cover
                 pass
 
-        await health.start()
         scheduler.start()
+        is_ready = True
 
         saved_offset = await db.get_state("poll_offset", "")
         offset: int | None = int(saved_offset) if saved_offset.isdigit() and saved_offset.isascii() else None

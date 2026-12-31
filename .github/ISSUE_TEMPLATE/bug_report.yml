@@ -1,0 +1,36 @@
+name: Bug Report
+description: Report a bug, crash, or unexpected behavior in BotCleaner.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Set mode to `strict`
+        2. Send `/cleanbots 20`
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: mode
+    attributes:
+      label: Active Mode / Config (no secrets)
+      placeholder: "e.g. standard, anti_link=on, bio_backend=botapi"
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment Environment
+      options:
+        - Render
+        - Railway
+        - Docker / VPS
+        - Local Python

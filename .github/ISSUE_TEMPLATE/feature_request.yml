@@ -1,0 +1,17 @@
+name: Feature Request
+description: Suggest a new cleaning mode, guard rule, or command.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Proposed Feature
+      description: Explain what you want to add and how group admins would use it.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or Notes
+      description: Any Bot API or Kurigram considerations, edge cases, or examples.

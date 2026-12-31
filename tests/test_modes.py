@@ -4,9 +4,9 @@ import datetime as dt
 import unittest
 
 from botcleaner.config import parse_ascii_int
-from botcleaner.db import ChatSettings
-from botcleaner.emoji import VERIFIED_EMOJIS
-from botcleaner.modes import MODE_KEYS, RaidTracker, evaluate_message, extract_command, is_in_night_window
+from botcleaner.core.db import ChatSettings
+from botcleaner.utils.emoji import VERIFIED_EMOJIS
+from botcleaner.core.modes import MODE_KEYS, RaidTracker, evaluate_message, extract_command, is_in_night_window
 
 
 def _bot_msg(msg_id=1, bot_id=200, uname="spam_bot", text="hello", **extra):

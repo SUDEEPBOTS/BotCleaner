@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 from typing import AbstractSet, Dict, FrozenSet, Optional, Set, Tuple
 
-from .api import TelegramAPI, TelegramAPIError
+from ..core.api import TelegramAPI, TelegramAPIError
 
 logger = logging.getLogger(__name__)
 

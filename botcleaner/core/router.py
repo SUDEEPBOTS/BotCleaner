@@ -10,13 +10,14 @@ from typing import Dict, List, Optional, Set, Tuple
 from .api import TelegramAPI, TelegramAPIError
 from .bio import BioFetcher
 from .cleaner import CleanerScheduler, TELEGRAM_DELETE_MAX_AGE_SEC
-from .config import Config, parse_ascii_int
 from .db import Database
-from .emoji import button, custom_emojis_active, esc, pe, rich_btn, rich_messages_active, small_caps
 from .filters import scan_bio, scan_message_links
 from .modes import CHANNEL_BOT_ID, MODE_KEYS, MODE_META, RaidTracker, evaluate_message, extract_command, is_telegram_system_sender
-from .permissions import PermissionCache
-from .ui import (
+from .plugin_loader import CallbackContext, CommandContext, MessageContext, PluginRegistry
+from ..config import Config, parse_ascii_int
+from ..utils.emoji import button, custom_emojis_active, esc, pe, rich_btn, rich_messages_active, small_caps
+from ..utils.permissions import PermissionCache
+from ..utils.ui import (
     diag_card,
     fmt_ago,
     fmt_uptime,
@@ -56,6 +57,7 @@ class BotRouter:
         bot_id: int,
         bot_username: str,
         bio_fetcher: Optional[BioFetcher] = None,
+        plugins: Optional[PluginRegistry] = None,
     ) -> None:
         self.api = api
         self.db = db
@@ -64,6 +66,7 @@ class BotRouter:
         self.bot_id = bot_id
         self.bot_username = bot_username.lstrip("@")
         self.bio = bio_fetcher or BioFetcher(api, backend="botapi", cache_ttl=config.bio_cache_ttl)
+        self.plugins = plugins or PluginRegistry()
         self.perms = PermissionCache(ttl_seconds=120.0)
         self.raid = RaidTracker()
         self.started_at = time.monotonic()
@@ -301,6 +304,16 @@ class BotRouter:
                     max_per_chat=self.config.max_tracked_msgs_per_chat,
                 )
             await self._evaluate_and_schedule(message, chat_id, is_edit=is_edit)
+
+        # Custom plugin message hooks
+        if self.plugins.message_hooks:
+            mctx = MessageContext(router=self, message=message, chat_id=chat_id, chat_type=chat_type, is_edit=is_edit)
+            for hook, pname in self.plugins.message_hooks:
+                try:
+                    if await hook(mctx):
+                        return
+                except Exception:
+                    logger.exception("Plugin message hook failed (%s)", pname)
 
     async def _enforce_guard_action(
         self,
@@ -556,6 +569,41 @@ class BotRouter:
         public_cmds = {"start", "help", "ping"}
         if maint.enabled and not is_staff and cmd not in public_cmds:
             await self._maybe_send_maint_notice(chat_id, maint)
+            return True
+
+        # Check auto-loaded custom plugins first (users can drop *.py into botcleaner/plugins/)
+        plugin_cmd = self.plugins.commands.get(cmd)
+        if plugin_cmd is not None:
+            if plugin_cmd.dm_only and is_group:
+                await self._send_temp(chat_id, f"{pe('LOCK')} Open me in DM to use <code>/{esc(cmd)}</code>.", ttl=15, thread_id=thread_id)
+                return True
+            if plugin_cmd.group_only and not is_group:
+                await self._send_temp(chat_id, f"{pe('INFO')} Add me to a group as Admin to use <code>/{esc(cmd)}</code>.")
+                return True
+            if plugin_cmd.staff_only and not is_staff:
+                return True
+            if plugin_cmd.owner_only and not is_owner:
+                await self._send_temp(chat_id, f"{pe('LOCK')} Owner-only command.", ttl=15, thread_id=thread_id)
+                return True
+            if plugin_cmd.admin_only and is_group and not await self._can_admin_chat(chat_id, user_id, sender_chat_id=sender_chat_id):
+                await self._send_temp(chat_id, f"{pe('LOCK')} Group admins only.", ttl=15, thread_id=thread_id)
+                return True
+            pctx = CommandContext(
+                router=self,
+                message=message,
+                chat_id=chat_id,
+                chat_type=chat_type,
+                user_id=user_id,
+                sender_chat_id=sender_chat_id,
+                cmd=cmd,
+                args=args,
+                raw_text=text,
+                is_group=is_group,
+                is_staff=is_staff,
+                is_owner=is_owner,
+                thread_id=thread_id,
+            )
+            await plugin_cmd.handler(pctx)
             return True
 
         # --- Public commands ---
@@ -1628,6 +1676,24 @@ class BotRouter:
                 await self.api.answer_callback_query(cb_id, f"Purged {deleted} bot message(s)!")
             except TelegramAPIError as exc:
                 await self.api.answer_callback_query(cb_id, f"Failed: {exc.description[:120]}", show_alert=True)
+            return
+
+        # Dispatch custom plugin inline callbacks
+        cb_handler = self.plugins.find_callback(data)
+        if cb_handler is not None:
+            cctx = CallbackContext(
+                router=self,
+                callback=cb,
+                cb_id=cb_id,
+                data=data,
+                chat_id=chat_id,
+                chat_type=chat_type,
+                msg_id=msg_id,
+                user_id=user_id,
+                is_group=is_group,
+                is_staff=is_staff,
+            )
+            await cb_handler(cctx)
             return
 
         await self.api.answer_callback_query(cb_id)

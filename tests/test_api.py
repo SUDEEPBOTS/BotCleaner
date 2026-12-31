@@ -5,8 +5,8 @@ import unittest
 
 import httpx
 
-from botcleaner.api import TelegramAPI, TelegramAPIError
-from botcleaner.emoji import button_styles_active, configure_emoji_mode, custom_emojis_active
+from botcleaner.core.api import TelegramAPI, TelegramAPIError
+from botcleaner.utils.emoji import button_styles_active, configure_emoji_mode, custom_emojis_active
 
 
 class APITest(unittest.IsolatedAsyncioTestCase):

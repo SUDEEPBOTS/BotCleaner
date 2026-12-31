@@ -10,7 +10,7 @@ from typing import Dict, List, Optional, Tuple
 
 from .api import TelegramAPI, TelegramAPIError
 from .db import Database
-from .emoji import esc, pe
+from ..utils.emoji import esc, pe
 
 logger = logging.getLogger(__name__)
 
