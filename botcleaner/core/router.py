@@ -286,8 +286,19 @@ class BotRouter:
             if not target_bot or target_bot == self.bot_username.lower():
                 handled = await self._dispatch_command(cmd, message, chat_id, chat_type, sender_id, sender_chat_id)
                 if handled:
-                    if chat_type in {"group", "supergroup"}:
-                        await self._evaluate_and_schedule(message, chat_id, is_edit=False)
+                    if chat_type in {"group", "supergroup"} and cmd != "del":
+                        s_cur = await self.db.get_settings(chat_id)
+                        if s_cur.mode != "dry_run":
+                            await self.scheduler.schedule_or_dry_run(
+                                chat_id=chat_id,
+                                message_id=msg_id,
+                                delay=0,
+                                reason=f"handled_cmd_/{cmd}",
+                                bot_id=None,
+                                bot_name="",
+                                dry_run=False,
+                                msg_date=int(message.get("date") or time.time()),
+                            )
                     return
 
 
